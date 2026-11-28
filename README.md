@@ -96,19 +96,21 @@ Data (datasets, models, demo videos) live below the data root, `./data` by defau
 PEDREC_DATA_DIR = "/mnt/storage/pedrec_data"
 ```
 
-## Dev VM (Nix)
-`flake.nix` defines an isolated MicroVM ([nix-dev-sandbox](https://github.com/denclade/nix-dev-sandbox)) with mise,
-Mesa / Xvfb for the Qt demo (`ssh -X` or `DISPLAY=:99`) and the system libraries the pip wheels need. The project is
-shared into the VM at `/workspaces/pedrec`, `.venv` lives on the VM's persistent image (separate from the host's).
-`$PEDREC_CONTI01_DIR` (default `/mnt/DataNVME/datasets/Conti01`, also read from `.env`) is mounted read-only at
-`data/datasets/Conti01`.
+## Dev VM (`dev-sandbox`)
+`sandbox.toml` defines an isolated MicroVM via `dev-sandbox` (`profiles = ["python", "ml", "desktop"]`) with `mise`, `uv`,
+Mesa / Xvfb (`DISPLAY=:99` or `ssh -X`) for the Qt demo, and the system libraries needed by the Python wheels. The project is
+mounted at `/workspace`, while `.venv` lives on the VM's persistent disk (separate from the host's `.venv`).
+`$PEDREC_CONTI01_DIR` (default `/mnt/DataNVME/datasets/Conti01`, also read from `.env`) is optionally shared read-only at
+`/mnt/conti01` and picked up automatically when present.
 
 ```bash
-nix run                      # start the VM (CPU only), then ssh pedrec-vm
+sandbox up                   # build/start the VM (CPU only), or `sandbox open` for Zed / VS Code
+sandbox ssh                  # shell in /workspace
 mise install && mise run setup:cpu && mise run test
 ```
 
-Training and GPU tests run on the host (`mise run ...` in the same checkout), the VM has no GPU access.
+Training and GPU tests run on the host (`mise run ...` in the same checkout); the VM has no GPU access unless you enable
+the `nvidia` profile with VFIO PCI passthrough.
 
 ## Manual installation (without mise)
 - Python 3.12 or newer (3.14 tested), venv suggested
