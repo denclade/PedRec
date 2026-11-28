@@ -101,6 +101,36 @@ def test_heatmap_statistics():
     assert stats[0, 1, 0] < 0.01 and stats[0, 1, 1] > 0.99 and stats[0, 1, 2] > 0.3
 
 
+def test_soft_argmax_and_depth_stay_fp32_under_bf16_autocast():
+    from pedrec.utils.torch_utils.torch_modules import DepthRegression, SoftArgmax1d, SoftArgmax2d
+
+    heatmap = torch.zeros(1, 2, 64, 48, dtype=torch.bfloat16)
+    heatmap[0, 0, 32, 24] = 8.0
+    heatmap[0, 1, 32, 24] = 8.0
+    heatmap_shifted = heatmap.clone()
+    heatmap_shifted[0, 0, 32, 25] = 4.0  # small shift (~0.0004), below bf16 ULP (~0.0039 at 0.5)
+    depth_map = torch.full((1, 2, 64, 48), 0.1234, dtype=torch.bfloat16)
+    depth_map_shifted = depth_map.clone()
+    depth_map_shifted[0, 0, 32, 24] = 0.1250
+    logits_1d = torch.zeros(1, 2, 64, dtype=torch.bfloat16)
+    logits_1d[0, 0, 32] = 8.0
+
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        soft1, xy1 = SoftArgmax2d()(heatmap)
+        soft2, xy2 = SoftArgmax2d()(heatmap_shifted)
+        d1 = DepthRegression()(depth_map, soft1)
+        d2 = DepthRegression()(depth_map_shifted, soft1)
+        _, z1 = SoftArgmax1d()(logits_1d)
+
+    ref_soft, ref_xy = SoftArgmax2d()(heatmap_shifted.float())
+    ref_d = DepthRegression()(depth_map_shifted.float(), soft1.float())
+    assert xy1.dtype == torch.float32 and d1.dtype == torch.float32 and z1.dtype == torch.float32
+    assert torch.allclose(xy2, ref_xy, atol=1e-6)
+    assert torch.allclose(d2, ref_d, atol=1e-6)
+    assert abs(float(xy2[0, 0, 0] - xy1[0, 0, 0])) > 1e-4
+    assert abs(float(d2[0, 0, 0] - d1[0, 0, 0])) > 1e-4
+
+
 def test_initialization_from_predecessor_checkpoint(tmp_path, net):
     """Matching weights are taken over, unknown keys and shape mismatches keep the initialization."""
     torch.manual_seed(1)

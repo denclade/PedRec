@@ -22,6 +22,28 @@ LOWER_BODY = [J.left_hip, J.right_hip, J.left_knee, J.right_knee, J.left_ankle, 
               J.left_foot_end, J.right_foot_end]
 UPPER_IDX = np.array([j.value for j in UPPER_BODY])
 LOWER_IDX = np.array([j.value for j in LOWER_BODY])
+HEAD_IDX = np.array([j.value for j in (J.nose, J.left_eye, J.right_eye, J.left_ear, J.right_ear,
+                                       J.head_lower, J.head_upper)])
+TORSO_UPPER_IDX = np.array([J.left_shoulder.value, J.right_shoulder.value])
+
+
+def mask_targets_for_crop(skeleton_2d: np.ndarray, skeleton_3d: Optional[np.ndarray] = None,
+                          orientation: Optional[np.ndarray] = None, half_body: bool = False):
+    """
+    Masks training targets invalidated by cropping (especially half-body crops):
+    * hip-centered metric 3D pose is not supervised on half-body crops (missing half of the body + ~2x scale jump)
+    * body orientation requires at least one visible shoulder in the crop (legs-only crops are front/back ambiguous)
+    * head orientation requires at least one visible head joint in the crop
+    """
+    if half_body and skeleton_3d is not None:
+        skeleton_3d[:, 4] = 0
+    if orientation is not None:
+        visible = skeleton_2d[:, 3] > 0
+        supported = skeleton_2d[:, 4] > 0
+        if supported[TORSO_UPPER_IDX].any() and not visible[TORSO_UPPER_IDX].any():
+            orientation[0, 3:] = 0
+        if supported[HEAD_IDX].any() and not visible[HEAD_IDX].any():
+            orientation[1, 3:] = 0
 
 
 def half_body_center_scale(skeleton_2d: np.ndarray, input_size: ImageSize, min_visible: int = 8,

@@ -13,7 +13,7 @@ from torch.utils.data import Dataset
 
 from pedrec.configs.dataset_configs import CocoDatasetConfig, get_coco_dataset_cfg_default
 from pedrec.configs.pedrec_net_config import PedRecNetConfig
-from pedrec.datasets.augmentations import half_body_center_scale, color_jitter, random_erasing
+from pedrec.datasets.augmentations import half_body_center_scale, color_jitter, random_erasing, mask_targets_for_crop
 from pedrec.datasets.dataset_helper import get_skeleton_2d_affine_transform
 from pedrec.models.constants.dataset_constants import DatasetType
 from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINTS
@@ -206,6 +206,7 @@ class CocoDataset(Dataset):
         center = annotations['center'].copy()
         scale = annotations['scale'].copy()
         rotation = 0
+        half_body_applied = False
 
         if self.flip_all:
             img = img[:, ::-1, :]
@@ -218,6 +219,7 @@ class CocoDataset(Dataset):
                 half_body = half_body_center_scale(skeleton, self.input_size)
                 if half_body is not None:
                     center, scale = half_body
+                    half_body_applied = True
             scale = scale * np.clip(np.random.randn() * self.cfg.scale_factor + 1,
                                     1 - self.cfg.scale_factor,
                                     1 + self.cfg.scale_factor)
@@ -238,10 +240,14 @@ class CocoDataset(Dataset):
             center = annotations['center'].copy()
             scale = annotations['scale'].copy()
             rotation = 0
+            half_body_applied = False
             skeleton = annotations['joints'].copy()
             trans, trans_inv = get_affine_transforms(center, scale, rotation, self.input_size, add_inv=True)
             # trans = get_affine_transform(center, scale, rotation, self.input_size)
             skeleton = get_skeleton_2d_affine_transform(skeleton, trans, self.input_size)
+
+        if self.mode == DatasetType.TRAIN:
+            mask_targets_for_crop(skeleton, orientation=orientation, half_body=half_body_applied)
 
         model_input = cv2.warpAffine(
             img,

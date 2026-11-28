@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
-from pedrec.models.constants.nn_constants import batch_norm_types, no_wd_types, bias_types
+from pedrec.models.constants.nn_constants import batch_norm_types, no_wd_types
 from pedrec.utils.list_helper import get_without_duplicates
 
 
@@ -149,31 +149,26 @@ def get_trainable_params(m: nn.Module, recurse: bool = True) -> Iterator[nn.Para
     "Return list of trainable params in `m`."
     return filter(lambda p: p.requires_grad, m.parameters(recurse=recurse))
 
-def __add_param(l1, l2, c, trainable_params):
-    if isinstance(c, no_wd_types):
-        l2 += list(trainable_params)
-    elif isinstance(c, bias_types):
-        bias = c.bias if hasattr(c, 'bias') else None
-        l1 += [p for p in trainable_params if not (p is bias)]
-        if bias is not None:
-            l2.append(bias)
-    else:
-        l1 += list(trainable_params)
-def split_no_wd_params(layer_groups: List[nn.Sequential]) -> List[Tuple[bool, List[nn.Parameter]]]:
-    "Separate the parameters in `layer_groups` between `no_wd_types` and  bias (`bias_types`) from the rest."
+def split_no_wd_params(layer_groups: List[nn.Module]) -> List[Tuple[bool, List[nn.Parameter]]]:
+    """
+    Separate trainable parameters of each layer group into ``(True, wd_params)`` (weight tensors with ndim >= 2 outside
+    normalization layers) and ``(False, no_wd_params)`` (normalization layers, biases and 1D scale parameters).
+    Recurses into all submodules so nested backbones / Sequential blocks are split properly.
+    """
     split_params = []
-    for l in layer_groups:
-        l1, l2 = [], []
-        trainable_params = get_trainable_params(l, recurse=False)
-        __add_param(l1, l2, l, trainable_params)
-        for c in l.children():
-            trainable_params = get_trainable_params(c)
-            __add_param(l1, l2, c, trainable_params)
-
-        # Since we scan the children separately, we might get duplicates (tied weights). We need to preserve the order
-        # for the optimizer load of state_dict
-        l1, l2 = get_without_duplicates(l1), get_without_duplicates(l2)
-        split_params += [(True, l1), (False, l2)]
+    for group in layer_groups:
+        wd_params, no_wd_params = [], []
+        for module in group.modules():
+            for name, param in module.named_parameters(recurse=False):
+                if not param.requires_grad:
+                    continue
+                if isinstance(module, no_wd_types) or name == "bias" or param.ndim <= 1:
+                    no_wd_params.append(param)
+                else:
+                    wd_params.append(param)
+        # Preserve order without duplicates (tied weights) for optimizer state_dict stability.
+        wd_params, no_wd_params = get_without_duplicates(wd_params), get_without_duplicates(no_wd_params)
+        split_params += [(True, wd_params), (False, no_wd_params)]
     return split_params
 
 

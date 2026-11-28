@@ -122,6 +122,52 @@ def train_epoch(net: torch.nn.Module, stepper: TrainStepper, criterion, train_lo
     return loss_total / max(finite_batches, 1), time.time() - start
 
 
+def get_val_loader(experiment_paths: ExperimentPaths, batch_size: int, num_workers: int, action_list,
+                   pedrec_cfg: PedRecTemporalDatasetConfig):
+    """Validation loader on SIM-C01 val when the dataframe (and results if needed) exist, else None."""
+    gt_path = os.path.join(experiment_paths.sim_c01_val_dir, experiment_paths.sim_c01_val_filename)
+    if not os.path.isfile(gt_path):
+        return None
+    results_file = experiment_paths.sim_c01_val_lifted_results_filename
+    results_path = os.path.join(experiment_paths.sim_c01_val_dir, results_file)
+    if not os.path.isfile(results_path):
+        results_file = experiment_paths.sim_c01_val_results_filename
+        results_path = os.path.join(experiment_paths.sim_c01_val_dir, results_file)
+    if not os.path.isfile(results_path):
+        results_file = None
+    val_cfg = PedRecTemporalDatasetConfig(
+        skeleton_3d_range=pedrec_cfg.skeleton_3d_range, flip=False, scale_factor=0, rotation_factor=0,
+        img_pattern=pedrec_cfg.img_pattern, subsample=1, subsampling_strategy=pedrec_cfg.subsampling_strategy,
+        use_unit_skeleton=pedrec_cfg.use_unit_skeleton, min_joint_score=pedrec_cfg.min_joint_score,
+        add_2d=pedrec_cfg.add_2d, temporal_field=pedrec_cfg.temporal_field,
+        gt_result_ratio=0.0 if results_file is not None else 1.0, frame_sampling=pedrec_cfg.frame_sampling,
+    )
+    val_set = PedRecTemporalDataset(experiment_paths.sim_c01_val_dir, experiment_paths.sim_c01_val_filename,
+                                    DatasetType.VALIDATE, val_cfg, action_list, ehpi_transform,
+                                    pose_results_file=results_file)
+    if len(val_set) == 0:
+        return None
+    return DataLoader(val_set, batch_size=batch_size, shuffle=False, num_workers=num_workers,
+                      worker_init_fn=worker_init_fn, pin_memory=True)
+
+
+@torch.inference_mode()
+def evaluate_epoch(net: torch.nn.Module, criterion, val_loader: DataLoader, device: torch.device) -> float:
+    net.eval()
+    loss_total = 0.0
+    batches = 0
+    for inputs, labels in val_loader:
+        inputs = inputs.to(device, non_blocking=True)
+        labels = move_to_device(labels, device)
+        outputs = net(inputs)
+        loss = criterion(outputs.float(), labels.float())
+        loss_value = loss.item()
+        if math.isfinite(loss_value):
+            loss_total += loss_value
+            batches += 1
+    return loss_total / max(batches, 1)
+
+
 def train_variant(variant: Ehpi3DVariant, experiment_paths: ExperimentPaths, device: torch.device, epochs: int,
                   batch_size: int, num_workers: int, lr: float = None, init_weights: str = None,
                   options: TrainingOptions = None) -> str:
@@ -139,10 +185,12 @@ def train_variant(variant: Ehpi3DVariant, experiment_paths: ExperimentPaths, dev
     net.to(device)
 
     split_params = split_no_wd_params([net])
-    params = [{'params': p, 'weight_decay': 0 if wd else 1e-2} for (wd, p) in split_params]
+    params = [{'params': p, 'weight_decay': 1e-2 if wd else 0} for (wd, p) in split_params]
 
+    pedrec_cfg = variant.get_pedrec_cfg()
     train_loader = get_train_loader(experiment_paths, batch_size, num_workers, action_list,
-                                    variant.get_pedrec_cfg(), variant.get_vid_cfg())
+                                    pedrec_cfg, variant.get_vid_cfg())
+    val_loader = get_val_loader(experiment_paths, batch_size, min(num_workers, 4), action_list, pedrec_cfg)
     criterion = BCEWithLogitsLoss()
 
     if lr is None:
@@ -155,12 +203,24 @@ def train_variant(variant: Ehpi3DVariant, experiment_paths: ExperimentPaths, dev
                            steps_per_epoch=steps_per_epoch(len(train_loader), options.accumulate))
     ema = TrainStepper.create_ema(net, options)
     stepper = TrainStepper(net, optimizer, scheduler, device, options, ema=ema)
+    best_val_loss = float("inf")
     for epoch in range(epochs):
         train_loss, train_time = train_epoch(net, stepper, criterion, train_loader, device)
-        logger.info(f"Epoch {epoch}: train loss {train_loss:.5f} ({train_time:.0f}s), {stepper.stats.summary()}")
+        eval_net = ema.module if ema is not None else net
+        if val_loader is not None:
+            val_loss = evaluate_epoch(eval_net, criterion, val_loader, device)
+            logger.info(f"Epoch {epoch}: train loss {train_loss:.5f}, val loss {val_loss:.5f} ({train_time:.0f}s), "
+                        f"{stepper.stats.summary()}")
+            if val_loss < best_val_loss:
+                best_val_loss = val_loss
+                torch.save(eval_net.state_dict(), checkpoint_path)
+                logger.info(f"New best epoch {epoch} (val loss {val_loss:.5f}) -> {checkpoint_path}")
+        else:
+            logger.info(f"Epoch {epoch}: train loss {train_loss:.5f} ({train_time:.0f}s), {stepper.stats.summary()}")
 
-    torch.save((ema.module if ema is not None else net).state_dict(), checkpoint_path)
-    logger.info(f"Saved checkpoint {checkpoint_path}" + (" (EMA weights)" if ema is not None else ""))
+    if val_loader is None or not os.path.isfile(checkpoint_path):
+        torch.save((ema.module if ema is not None else net).state_dict(), checkpoint_path)
+        logger.info(f"Saved checkpoint {checkpoint_path}" + (" (EMA weights)" if ema is not None else ""))
     return checkpoint_path
 
 

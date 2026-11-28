@@ -18,12 +18,12 @@ class DepthRegression(nn.Module):
         if not len(input.shape) == 4:
             raise ValueError("Invalid input shape, we expect BxCxHxW. Got: {}"
                              .format(input.shape))
-        # unpack shapes and create view from input tensor
+        # unpack shapes and create view from input tensor; run in fp32 so bf16 autocast does not quantize depth
         batch_size, channels, height, width = input.shape
-        x: torch.Tensor = input.view(batch_size, channels, -1)
+        x: torch.Tensor = input.float().view(batch_size, channels, -1)
         x_sigmoid: torch.Tensor = torch.sigmoid(x)
 
-        result = torch.sum(x_sigmoid * pose_heatmap, -1, keepdim=True)
+        result = torch.sum(x_sigmoid * pose_heatmap.float(), -1, keepdim=True)
         return result
 
 class SoftArgmax1d(nn.Module):
@@ -50,10 +50,11 @@ class SoftArgmax1d(nn.Module):
         # plt.imshow(input_a, cmap='hot', interpolation='nearest')
         # plt.show()
 
-        # Softmax
-        x_soft: torch.Tensor = F.softmax(input * self.norm_val, dim=-1)
+        # Softmax in fp32 so bf16 autocast does not quantize the coordinate grid or expectation
+        input_f = input.float()
+        x_soft: torch.Tensor = F.softmax(input_f * self.norm_val, dim=-1)
 
-        pos_x = create_linspace(input, self.normalized_coordinates)
+        pos_x = create_linspace(input_f, self.normalized_coordinates)
 
         expected_x: torch.Tensor = torch.sum(pos_x * x_soft, -1, keepdim=True)
 
@@ -95,18 +96,15 @@ class SoftArgmax2d(nn.Module):
         if not len(input.shape) == 4:
             raise ValueError("Invalid input shape, we expect BxCxHxW. Got: {}"
                              .format(input.shape))
-        # unpack shapes and create view from input tensor
-        batch_size, channels, height, width = input.shape
-        x: torch.Tensor = input.view(batch_size, channels, -1)
-        # input_a = input[0][0].detach().cpu().numpy()
-        #
-        # plt.imshow(input_a, cmap='hot', interpolation='nearest')
-        # plt.show()
+        # unpack shapes and create view from input tensor; run in fp32 so bf16 autocast does not quantize the grid
+        input_f = input.float()
+        batch_size, channels, height, width = input_f.shape
+        x: torch.Tensor = input_f.view(batch_size, channels, -1)
 
         # Softmax
         x_soft: torch.Tensor = F.softmax(x * self.norm_val, dim=-1)
 
-        pos_y, pos_x = create_meshgrid(input, self.normalized_coordinates)
+        pos_y, pos_x = create_meshgrid(input_f, self.normalized_coordinates)
         pos_x = pos_x.reshape(-1)
         pos_y = pos_y.reshape(-1)
 

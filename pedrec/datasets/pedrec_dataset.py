@@ -10,7 +10,7 @@ from torch.utils.data import Dataset
 from pedrec.configs.dataset_configs import PedRecDatasetConfig, get_h36m_dataset_cfg_default, \
     get_sim_dataset_cfg_default
 from pedrec.configs.pedrec_net_config import PedRecNetConfig
-from pedrec.datasets.augmentations import half_body_center_scale, color_jitter, random_erasing
+from pedrec.datasets.augmentations import half_body_center_scale, color_jitter, random_erasing, mask_targets_for_crop
 from pedrec.datasets.dataset_helper import get_skeleton_2d_affine_transform
 from pedrec.datasets.pedrec_df_loader import get_annotations_from_pedrec_df
 from pedrec.models.constants.dataset_constants import DatasetType
@@ -102,6 +102,7 @@ class PedRecDataset(Dataset):
         img_size = np.array([img.shape[1], img.shape[0]], dtype=np.float32)
         flip = self.flip_all
         rotation = 0
+        half_body_applied = False
 
         if self.mode == DatasetType.TRAIN:
             """
@@ -111,6 +112,7 @@ class PedRecDataset(Dataset):
                 half_body = half_body_center_scale(annotations.skeleton_2d, self.model_input_size)
                 if half_body is not None:
                     annotations.center, annotations.scale = half_body
+                    half_body_applied = True
             annotations.scale = annotations.scale * np.clip(np.random.randn() * self.cfg.scale_factor + 1,
                                     1 - self.cfg.scale_factor,
                                     1 + self.cfg.scale_factor)
@@ -129,6 +131,7 @@ class PedRecDataset(Dataset):
             img = img_orig.copy()
             rotation = 0
             flip = False
+            half_body_applied = False
             trans, trans_inv = get_affine_transforms(annotations.center, annotations.scale, rotation, self.model_input_size, add_inv=True)
             annotations.skeleton_2d = self.get_augmented_skeleton(annotations.skeleton_2d, img_size[0], trans, flip)
 
@@ -155,6 +158,9 @@ class PedRecDataset(Dataset):
         orientation[0, :4] = annotations.body_orientation
         orientation[1, :4] = annotations.head_orientation
         orientation[:, 4] = orientation[:, 3]  # if supported == theta and phi are supported
+        if self.mode == DatasetType.TRAIN:
+            mask_targets_for_crop(annotations.skeleton_2d, annotations.skeleton_3d, orientation,
+                                  half_body=half_body_applied)
         # orientation = np.concatenate((annotations.body_orientation, annotations.head_orientation), axis=0)
         is_real_img = np.array([annotations.is_real_img], dtype=np.float32)
         return model_input, {

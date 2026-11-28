@@ -68,12 +68,16 @@ def get_outputs_loss_mtl(net: nn.Module, model_input: torch.Tensor, labels: torc
 
 
 def train(net: nn.Module, stepper: TrainStepper, train_loader: DataLoader, device: torch.device,
-          get_outputs_loss_func: Callable, desc: str = None) -> Tuple[float, float]:
+          get_outputs_loss_func: Callable, desc: str = None,
+          frozen_layers: Optional[List[nn.Module]] = None) -> Tuple[float, float]:
     """One epoch. Returns (mean loss of the finite steps, duration in seconds)."""
     start = time.time()
     loss_total = 0.0
     finite_batches = 0
     net.train()
+    if frozen_layers:
+        for layer in frozen_layers:
+            layer.eval()
     num_batches = len(train_loader)
     with tqdm(total=num_batches, desc=desc, unit="batch", dynamic_ncols=True) as pbar:
         for i, (inputs, labels) in enumerate(train_loader):
@@ -101,7 +105,7 @@ EpochCallback = Callable[[int, nn.Module, EpochValidationResults, TrainStepper],
 def train_round(net: nn.Module, experiment_description: ExperimentDescription,
                 experiment_round_description: ExperimentRoundDescription, train_loader: DataLoader,
                 validation_sets: List[ValidationSet], get_outputs_loss_func: Callable, get_gt_pred_func: Callable,
-                device: torch.device, log: bool = True, freeze_hard: bool = False,
+                device: torch.device, log: bool = True, freeze_hard: bool = True,
                 options: TrainingOptions = None, ema: Optional[AveragedModel] = None,
                 start_epoch: int = 0, on_epoch_end: Optional[EpochCallback] = None,
                 stepper_state: Optional[dict] = None) -> List[EpochValidationResults]:
@@ -123,7 +127,8 @@ def train_round(net: nn.Module, experiment_description: ExperimentDescription,
     for epoch in range(start_epoch, experiment_round_description.num_epochs):
         name = experiment_round_description.name or "Round"
         title = f"{name}, epoch {epoch + 1}/{experiment_round_description.num_epochs}"
-        train_loss, train_time = train(net, stepper, train_loader, device, get_outputs_loss_func, desc=title)
+        train_loss, train_time = train(net, stepper, train_loader, device, get_outputs_loss_func, desc=title,
+                                       frozen_layers=experiment_round_description.frozen_layers if freeze_hard else None)
         eval_net = ema.module if ema is not None else net
         validation_results = validate_val_sets(eval_net, validation_sets, get_outputs_loss_func, get_gt_pred_func,
                                                device, experiment_description.net_cfg.model.input_size)

@@ -33,7 +33,7 @@ TRAIN_CAMERAS = [0, 1, 2, 4, 5, 6, 7, 8]
 MAPPING_28 = {
     J.left_shoulder: 9, J.right_shoulder: 14, J.left_elbow: 10, J.right_elbow: 15, J.left_wrist: 11,
     J.right_wrist: 16, J.left_hip: 18, J.right_hip: 23, J.left_knee: 19, J.right_knee: 24, J.left_ankle: 20,
-    J.right_ankle: 25, J.hip_center: 4, J.spine_center: 0, J.neck: 5, J.head_lower: 6, J.head_upper: 7,
+    J.right_ankle: 25, J.hip_center: 4, J.spine_center: 3, J.neck: 5, J.head_lower: 6, J.head_upper: 7,
     J.left_foot_end: 22, J.right_foot_end: 27, J.left_hand_end: 12, J.right_hand_end: 17,
 }
 # test set, 17 joints: head_top, neck, r_shoulder, r_elbow, r_wrist, l_shoulder, l_elbow, l_wrist, r_hip, r_knee,

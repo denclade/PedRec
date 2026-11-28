@@ -207,12 +207,12 @@ def format_joint_bias(bias, unit: str = "cm", scale: float = 0.1) -> str:
 
 
 def get_max_lrs(stage: PedRecTrainingStage, base_lr: float, backbone_divisor: float = 1.0,
-                head_divisor: float = 1.0, convention_adapter: bool = False):
+                head_divisor: float = 1.0, convention_adapter: bool = False, freeze_backbone: bool = False):
     """
     One max lr per parameter group (two groups per layer: with / without weight decay, plus the sigmas and the
-    convention adapter). Heads whose loss is disabled get lr 0.
+    convention adapter). Frozen backbone and heads whose loss is disabled get lr 0.
     """
-    backbone = base_lr / backbone_divisor
+    backbone = 0.0 if freeze_backbone else base_lr / backbone_divisor
     head = base_lr / head_divisor
     return [
         backbone, backbone,  # backbone
@@ -350,7 +350,7 @@ def run_round(round_idx: int, net, description: ExperimentDescription, params, m
 
     def on_epoch_end(epoch, eval_net, results, stepper):
         name = f"round {round_idx + 1} epoch {epoch + 1}"
-        log_validation_diagnostics(net, results.validation_results)
+        log_validation_diagnostics(eval_net, results.validation_results)
         canonical_results = validate_canonical(eval_net, validation_sets, device,
                                                description.net_cfg.model.input_size)
         log_canonical_results(canonical_results, results.validation_results)
@@ -364,8 +364,8 @@ def run_round(round_idx: int, net, description: ExperimentDescription, params, m
 
     round_description.validation_results = train_round(
         net, description, round_description, train_loader, validation_sets, get_outputs_loss_mtl, get_preds_mtl,
-        device, log=True, options=options, ema=ema, start_epoch=start_epoch, on_epoch_end=on_epoch_end,
-        stepper_state=stepper_state)
+        device, log=True, freeze_hard=True, options=options, ema=ema, start_epoch=start_epoch,
+        on_epoch_end=on_epoch_end, stepper_state=stepper_state)
     torch.save(_final_weights(net, ema), checkpoint_path)
     logger.info(f"Saved checkpoint {checkpoint_path}" + (" (EMA weights)" if ema is not None else ""))
 
@@ -386,7 +386,7 @@ def train_stage(stage: PedRecTrainingStage, description: ExperimentDescription, 
         net.load_state_dict(load_state_dict_file(paths.get_stage_checkpoint_path(stage.name, cycle_num - 1)))
 
     split_params = split_no_wd_params(description.net_layers)
-    params = [{'params': p, 'weight_decay': 0 if wd else 1e-2} for (wd, p) in split_params]
+    params = [{'params': p, 'weight_decay': 1e-2 if wd else 0} for (wd, p) in split_params]
 
     train_loader = get_train_loader(description, IMAGENET_TRANSFORM)
     validation_sets = get_validation_sets(description, IMAGENET_TRANSFORM)
@@ -403,8 +403,8 @@ def train_stage(stage: PedRecTrainingStage, description: ExperimentDescription, 
     logger.info(f"Used LR: {description.suggested_lr:.2e} | {options.describe()} | "
                 f"effective batch size {description.batch_size * options.accumulate}")
 
-    # Append the MTL weighting parameters AFTER the LR range test.
-    params.append({'params': [net.loss_head.log_vars], 'weight_decay': 1e-2})
+    # Append the MTL weighting parameters AFTER the LR range test (no weight decay on log variances).
+    params.append({'params': [net.loss_head.log_vars], 'weight_decay': 0})
     use_adapter = net.loss_head.convention_adapter is not None
     if use_adapter:  # regularized towards the identity by its own loss term
         params.append({'params': list(net.loss_head.convention_adapter.parameters()), 'weight_decay': 0})
@@ -423,7 +423,7 @@ def train_stage(stage: PedRecTrainingStage, description: ExperimentDescription, 
     resume_round = stage_state.loaded["round"] if stage_state.loaded is not None else 0
     best_checkpoint = f"{paths.get_stage_file_base(stage.name)}_{cycle_num}_best.pth"
 
-    # Round 1: frozen backbone, full lr on the neck and heads
+    # Round 1: frozen backbone (incl. BatchNorm stats / affine params), full lr on the neck and heads
     round_1_checkpoint = paths.get_stage_checkpoint_path(stage.name, cycle_num, round_suffix="01")
     if skip_round_1 and stage_state.loaded is None:
         logger.info(f"Skipping round 1, loading {round_1_checkpoint}")
@@ -432,7 +432,8 @@ def train_stage(stage: PedRecTrainingStage, description: ExperimentDescription, 
             ema = TrainStepper.create_ema(net, options)
     elif resume_round == 0:
         run_round(0, net, description, params,
-                  max_lrs=get_max_lrs(stage, description.suggested_lr, convention_adapter=use_adapter),
+                  max_lrs=get_max_lrs(stage, description.suggested_lr, convention_adapter=use_adapter,
+                                      freeze_backbone=True),
                   epochs=epochs_round_1,
                   frozen_layers=[net.model.backbone],
                   train_loader=train_loader, validation_sets=validation_sets, device=device,

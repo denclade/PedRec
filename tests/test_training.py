@@ -203,3 +203,89 @@ def test_stage_dataset_weights_and_overrides():
     assert train_pedrec.get_dataset_weights(stage, "sim=0.4, h36m=0.1")["sim"] == 0.4
     assert train_pedrec.get_dataset_weights(stage, "sim=0.4")["coco"] == 0.25
     assert train_pedrec.get_dataset_weights(stage, "size") is None
+
+
+def test_split_no_wd_params_and_optimizer_weight_decay(tmp_path, monkeypatch):
+    net = train_pedrec.PedRecNet(PedRecNetConfig())
+    loss_head = train_pedrec.PedRecNetLossHead(torch.device("cpu"))
+    mtl = train_pedrec.PedRecNetMTLWrapper(net, loss_head)
+    stage = get_stage("p2d3d_c_o")
+
+    groups = split_no_wd_params([net])
+    wd_ids = {id(p) for wd, params in groups if wd for p in params}
+    no_wd_ids = {id(p) for wd, params in groups if not wd for p in params}
+    all_ids = {id(p) for p in net.parameters() if p.requires_grad}
+    assert wd_ids.isdisjoint(no_wd_ids)
+    assert wd_ids | no_wd_ids == all_ids
+    assert id(net.head_pose_2d.heatmap.weight) in wd_ids
+    assert id(net.head_pose_2d.heatmap.bias) in no_wd_ids
+    for module in net.modules():
+        if isinstance(module, (torch.nn.BatchNorm2d, torch.nn.LayerNorm)):
+            for p in module.parameters(recurse=False):
+                assert id(p) in no_wd_ids
+
+    paths = get_experiment_paths(str(tmp_path))
+    paths.output_dir = str(tmp_path)
+    description = train_pedrec.get_experiment_description(stage, paths, batch_size=2, num_workers=0)
+    description.net_layers = [net.backbone, net.neck, net.head_pose_2d, net.head_pose_3d,
+                              net.head_orientation, net.head_conf]
+    captured = {}
+
+    def fake_run_round(round_idx, _net, _desc, params, max_lrs, **kwargs):
+        captured[round_idx] = (params, max_lrs)
+
+    monkeypatch.setattr(train_pedrec, "get_train_loader", lambda *a, **k: [])
+    monkeypatch.setattr(train_pedrec, "get_validation_sets", lambda *a, **k: [])
+    monkeypatch.setattr(train_pedrec, "run_round", fake_run_round)
+    train_pedrec.train_stage(stage, description, mtl, torch.device("cpu"), cycle_num=0,
+                             epochs_round_1=1, epochs_round_2=1)
+    params, round_1_lrs = captured[0]
+    wd_by_param = {id(p): g["weight_decay"] for g in params for p in g["params"]}
+    assert wd_by_param[id(net.head_pose_2d.heatmap.weight)] == pytest.approx(1e-2)
+    assert wd_by_param[id(net.head_pose_2d.heatmap.bias)] == 0
+    assert wd_by_param[id(loss_head.log_vars)] == 0
+    assert round_1_lrs[0] == 0.0 and round_1_lrs[1] == 0.0
+    for module in net.modules():
+        if isinstance(module, (torch.nn.BatchNorm2d, torch.nn.LayerNorm)):
+            for p in module.parameters(recurse=False):
+                assert wd_by_param[id(p)] == 0
+
+
+def test_frozen_layers_stay_frozen_including_batchnorm():
+    from pedrec.training.experiments.experiment_train_helper import get_outputs_loss_mtl, train
+
+    class TinyNet(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.frozen = torch.nn.Sequential(torch.nn.Conv2d(3, 4, 3, padding=1), torch.nn.BatchNorm2d(4))
+            self.head = torch.nn.Linear(4, 1)
+
+        def forward(self, x, targets):
+            feat = self.frozen(x).mean(dim=(2, 3))
+            out = self.head(feat)
+            return out, (out - targets).pow(2).mean()
+
+    torch.manual_seed(0)
+    net = TinyNet()
+    for p in net.frozen.parameters():
+        p.requires_grad = False
+    before_weight = net.frozen[0].weight.detach().clone()
+    before_running_mean = net.frozen[1].running_mean.detach().clone()
+    before_running_var = net.frozen[1].running_var.detach().clone()
+    before_head = net.head.weight.detach().clone()
+
+    loader = [(torch.randn(2, 3, 8, 8) + 5.0, torch.ones(2, 1))]
+    optimizer = torch.optim.AdamW(net.head.parameters(), lr=1e-2)
+    stepper = TrainStepper(net, optimizer, None, torch.device("cpu"), TrainingOptions(ema_decay=0))
+    train(net, stepper, loader, torch.device("cpu"), get_outputs_loss_mtl, frozen_layers=[net.frozen])
+
+    assert torch.equal(net.frozen[0].weight, before_weight)
+    assert torch.equal(net.frozen[1].running_mean, before_running_mean)
+    assert torch.equal(net.frozen[1].running_var, before_running_var)
+    assert not torch.equal(net.head.weight, before_head)
+
+    stage = get_stage("p2d3d_c_o")
+    frozen_lrs = train_pedrec.get_max_lrs(stage, base_lr=1e-3, freeze_backbone=True)
+    unfrozen_lrs = train_pedrec.get_max_lrs(stage, base_lr=1e-3, freeze_backbone=False)
+    assert frozen_lrs[0] == 0.0 and frozen_lrs[1] == 0.0
+    assert unfrozen_lrs[0] == pytest.approx(1e-3) and unfrozen_lrs[1] == pytest.approx(1e-3)

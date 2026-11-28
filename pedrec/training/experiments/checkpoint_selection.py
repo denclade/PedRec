@@ -11,6 +11,7 @@ from pedrec.models.validation.validation_results import ValidationResults
 
 # (getter, higher_is_better)
 _METRICS = {
+    "pck@0.05": (lambda r: r.pose2d_pck.pck_05_mean if r.pose2d_pck is not None else None, True),
     "pck@0.2": (lambda r: r.pose2d_pck.pck_2_mean if r.pose2d_pck is not None else None, True),
     "mpjpe": (lambda r: r.pose3d.mpjpe_mean if r.pose3d is not None else None, False),
     "joint_acc": (lambda r: r.pose2d_conf.conf_acc if r.pose2d_conf is not None else None, True),

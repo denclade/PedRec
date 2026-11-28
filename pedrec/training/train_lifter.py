@@ -31,7 +31,7 @@ from pedrec.training.experiments.experiment_dataset_helper import WORKER_CONTEXT
 from pedrec.training.experiments.experiment_train_helper import init_experiment
 from pedrec.training.experiments.train_stepper import TrainingOptions, TrainStepper, steps_per_epoch
 from pedrec.utils.log_helper import configure_logger
-from pedrec.utils.torch_utils.torch_helper import get_device
+from pedrec.utils.torch_utils.torch_helper import get_device, split_no_wd_params
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +167,8 @@ def train_lifter(train_specs, val_specs, device: torch.device, output_path: str,
     train_loader = DataLoader(train_set, batch_size=batch_size, shuffle=False, num_workers=num_workers,
                               persistent_workers=num_workers > 0, multiprocessing_context=context)
     model = TemporalPoseLifter(len(SKELETON_PEDREC_JOINTS)).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-2)
+    params = [{"params": p, "weight_decay": 1e-2 if wd else 0} for wd, p in split_no_wd_params([model])]
+    optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=1e-2)
     scheduler = OneCycleLR(optimizer, max_lr=lr, epochs=epochs,
                            steps_per_epoch=steps_per_epoch(len(train_loader), options.accumulate))
     ema = TrainStepper.create_ema(model, options)

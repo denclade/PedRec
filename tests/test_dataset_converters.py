@@ -90,7 +90,9 @@ def test_mpi_inf_3dhp_downscaled_parallel(tmp_path):
 def test_mpi_inf_3dhp(tmp_path):
     scipy_io = pytest.importorskip("scipy.io")
     h5py = pytest.importorskip("h5py")
-    from pedrec.tools.datasets.convert_mpi_inf_3dhp import convert_train, convert_test
+    from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINT as J
+    from pedrec.tools.datasets.convert_mpi_inf_3dhp import MAPPING_28, convert_train, convert_test
+    assert MAPPING_28[J.spine_center] == 3  # mid-spine ('spine'), matching test 17-joint set instead of spine3 (0)
     root = tmp_path / "3dhp"
     _make_3dhp_train(root, scipy_io)
     convert_train(str(root), str(root), image_step=5, subjects=[1], cameras=[0])
