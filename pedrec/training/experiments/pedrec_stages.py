@@ -68,11 +68,9 @@ class PedRecTrainingStage:
     # map the predictions to the joint convention of each dataset for the pose losses / validation
     # (pedrec_convention_adapter, training only); off = all datasets are trained on the canonical skeleton
     use_convention_adapter: bool = True
-    # L2 pull of the adapter offsets towards the identity. The offsets are a few hundred global parameters per dataset
-    # and cannot overfit; a strong pull lets the canonical skeleton drift to the mean of the conventions (p2d_c with
-    # 1e-3: hips ~2 cm wider, head top ~3 cm lower than SIM after 25 epochs) instead of staying in the SIM convention
-    # that the lifter / action recognition (SIM-C01) expect. Check the "SIM 3D bias" log line.
-    convention_adapter_reg: float = 1e-6
+    # L2 pull of the adapter offsets towards the identity. 1e-3 pulled too hard and caused 2-3 cm SIM bias, while
+    # 1e-6 left collinear torso offsets weakly constrained; 1e-4 dampens null-space weights while keeping SIM bias tiny.
+    convention_adapter_reg: float = 1e-4
 
     # dataset balancing (name, weight); empty = sampling proportional to the dataset sizes
     dataset_weights: Tuple[Tuple[str, float], ...] = DATASET_WEIGHTS_3D

@@ -83,13 +83,31 @@ def test_weighting_skips_missing_and_disabled_tasks():
 
 def test_biternion_loss_is_continuous_at_wrap_around():
     loss = BiternionLoss(norm_weight=0)
-    target = torch.zeros(1, 2, 5)
-    target[:, :, 3:] = 1
-    target[:, :, 0] = 0.5
-    target[:, :, 1] = 359.0 / 360  # 359 degrees
-    theta = torch.tensor([[[0.0, 1.0], [0.0, 1.0]]])  # 90 degrees
-    phi = torch.tensor([[[math.cos(math.radians(1)), math.sin(math.radians(1))]] * 2])  # prediction: 1 degree
-    assert loss(theta, phi, target).item() < 0.001  # only 2 degrees apart
+
+    def eval_angle(target_deg: float, pred_deg: float) -> torch.Tensor:
+        target = torch.zeros(1, 2, 5)
+        target[:, :, 3:] = 1
+        target[:, :, 0] = 0.5
+        target[:, :, 1] = target_deg / 360.0
+        theta = torch.tensor([[[0.0, 1.0], [0.0, 1.0]]], requires_grad=True)  # 90 degrees (exact match)
+        phi = torch.tensor([[[math.cos(math.radians(pred_deg)), math.sin(math.radians(pred_deg))]] * 2],
+                           requires_grad=True)
+        val = loss(theta, phi, target)
+        val.backward()
+        assert torch.isfinite(theta.grad).all() and torch.isfinite(phi.grad).all()
+        return val.detach()
+
+    # Exact match has ~0 loss and finite gradients (no sqrt(0) singularity)
+    assert eval_angle(90.0, 90.0).item() < 1e-6
+    # Wrap-around continuity: 359 vs 1 deg equals 179 vs 181 deg (~2 deg / 180 deg, averaged with 0 theta error)
+    wrap_err = eval_angle(359.0, 1.0).item()
+    mid_err = eval_angle(179.0, 181.0).item()
+    assert abs(wrap_err - mid_err) < 1e-6
+    assert 0.004 < wrap_err < 0.007
+    # Linear scaling in angle error (unlike quadratic 1 - cos which scales 4x for 2x angle)
+    err_10 = eval_angle(0.0, 10.0).item()
+    err_20 = eval_angle(0.0, 20.0).item()
+    assert 1.9 < err_20 / err_10 < 2.1
 
 
 def test_heatmap_statistics():
@@ -229,7 +247,7 @@ def test_convention_adapter_does_not_hide_a_shift_against_the_root():
         adapter.offsets[:, root, J.left_hip.value] = 0.4
         adapter.offsets[:, root, J.right_hip.value] = 0.4
     weights = adapter.offset_weights()
-    assert torch.all(weights[:, root, [J.left_hip.value, J.right_hip.value]] == 0)
+    assert torch.all(weights[:, root, [J.left_hip.value, J.right_hip.value, J.spine_center.value]] == 0)
     pose_3d = torch.rand(4, 26, 3)
     t = torch.tensor([0.05, -0.03, 0.04])
     shifted = pose_3d + t

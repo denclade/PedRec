@@ -40,7 +40,7 @@ _HEAD = [J.nose, J.left_eye, J.right_eye, J.left_ear, J.right_ear, J.head_lower,
 _SOURCES = {joint: _TORSO for joint in _TORSO}
 _SOURCES.update({joint: _HEAD for joint in [J.nose, J.left_eye, J.right_eye, J.left_ear, J.right_ear, J.head_lower,
                                             J.head_upper]})
-_SOURCES[J.hip_center] = [J.spine_center, J.neck]  # not the hips, see module docstring
+_SOURCES[J.hip_center] = [J.neck]  # single torso axis (not hips or collinear spine+neck), see module docstring
 _SOURCES.update({
     J.left_foot_end: [J.left_ankle, J.left_knee], J.right_foot_end: [J.right_ankle, J.right_knee],
     J.left_hand_end: [J.left_wrist, J.left_elbow], J.right_hand_end: [J.right_wrist, J.right_elbow],
@@ -91,7 +91,7 @@ def get_flip_permutation(num_joints: int) -> torch.Tensor:
 
 
 class ConventionAdapter(nn.Module):
-    def __init__(self, num_joints: int = 26, conventions: List[str] = None, reg_weight: float = 1e-6):
+    def __init__(self, num_joints: int = 26, conventions: List[str] = None, reg_weight: float = 1e-4):
         super().__init__()
         self.conventions = list(conventions or CONVENTIONS)
         self.reg_weight = reg_weight

@@ -106,7 +106,7 @@ def test_missing_frames_repeat_previous_pose_without_lookahead():
 def test_frozen_convention_loss_keeps_gradient_to_lifter():
     adapter = ConventionAdapter().requires_grad_(False)
     with torch.no_grad():
-        adapter.offsets[2, J.hip_center.value, J.spine_center.value] = 0.1
+        adapter.offsets[2, J.hip_center.value, J.neck.value] = 0.1
     pred = torch.randn(2, 26, 3, requires_grad=True)
     mapped = adapt_for_loss(pred, torch.tensor([2, -1]), adapter)
     assert not torch.allclose(mapped[0], pred[0])
@@ -195,7 +195,7 @@ def test_training_with_sparse_native_gt_and_frozen_adapter(tmp_path):
     spec = LifterDatasetSpec("h36m", "H36M", "train", GT, str(path), convention=2)
     adapter = ConventionAdapter().requires_grad_(False)
     with torch.no_grad():
-        adapter.offsets[2, J.hip_center.value, J.spine_center.value] = 0.1
+        adapter.offsets[2, J.hip_center.value, J.neck.value] = 0.1
     before = adapter.offsets.clone()
     output = str(tmp_path / "lifter.pth")
     metrics = train_lifter([spec], [spec], torch.device("cpu"), output, epochs=1, batch_size=4,

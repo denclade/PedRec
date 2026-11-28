@@ -13,7 +13,7 @@ und 5 stammen aus dem Hauptzweig, die übrigen brauchen ein neues Training.
 | Prio | Maßnahme | Status |
 | --- | --- | --- |
 | 1 | `inference_mode`, ein PedRecNet-Batch pro Frame, gebatchte Crops und Rücktransformation | umgesetzt (`pedrec/inference`) |
-| 2 | Orientierung als Biternion (cos, sin) mit Kosinus-Loss, Konfidenz mit `BCEWithLogitsLoss` | umgesetzt (`pedrec_orientation_head_shared.py`, `loss_functions.py`) |
+| 2 | Orientierung als Biternion (cos, sin) mit linearem Sehnen-Loss (Chord-Distanz), Konfidenz mit `BCEWithLogitsLoss` | umgesetzt (`pedrec_orientation_head_shared.py`, `loss_functions.py`) |
 | 3 | Best-Checkpoint, EMA, AMP, Gradient-Clipping, Resume, NaN-Schutz | umgesetzt; dazu Kendall-Gewichtung mit begrenzten log-Varianzen, Half-Body-, Farb- und Erasing-Augmentation, Datensatz-Balancing |
 | 4 | `torch.compile`, `channels_last`, fp16, GPU-Preprocessing | umgesetzt; ONNX entfernt, weil der RT-DETR-Export mit aktuellem torch / transformers nicht verlustfrei funktioniert |
 | 5 | ByteTrack, One-Euro-Filter | umgesetzt, einziger Tracker |

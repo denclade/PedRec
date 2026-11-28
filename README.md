@@ -24,7 +24,7 @@ published v1.
 | --- | --- | --- |
 | Detector | YoloV4 608 x 320 + NMS (33.8 GMACs) | RT-DETRv2 R18, NMS free, aspect preserving 640 x 352 for 16:9 (~28 GMACs) |
 | PedRecNet backbone | ResNet-50 + three deconvolutions (6.28 GMACs / crop) | HGNetV2-B3 + FPN style neck (2.45 GMACs / crop), same 64 x 48 heatmaps |
-| Orientation | regression of theta / phi | biternion (cos, sin) with cosine loss |
+| Orientation | regression of theta / phi | biternion (cos, sin) with normalized chord-distance loss |
 | Joint confidence | FC head | heatmap statistics (peak, entropy, spread) + BCE with logits |
 | Coordinates | original affine transform | UDP (unbiased data processing) |
 | Multi task loss | learned sigmas | Kendall log variances, clamped |

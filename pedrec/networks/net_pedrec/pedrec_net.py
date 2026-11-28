@@ -79,7 +79,7 @@ class PedRecNetLossHead(nn.Module):
 
     def __init__(self, device, use_p3d_loss: bool = True, use_orientation_loss: bool = True,
                  use_conf_loss: bool = True, use_convention_adapter: bool = False, num_joints: int = 26,
-                 convention_adapter_reg: float = 1e-6):
+                 convention_adapter_reg: float = 1e-4):
         super(PedRecNetLossHead, self).__init__()
         self.pose_loss_2d = Pose2DL1Loss()
         self.pose_loss_3d = Pose3DL1Loss()
