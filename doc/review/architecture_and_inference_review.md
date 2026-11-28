@@ -18,7 +18,7 @@ und 5 stammen aus dem Hauptzweig, die übrigen brauchen ein neues Training.
 | 4 | `torch.compile`, `channels_last`, fp16, GPU-Preprocessing | umgesetzt; ONNX entfernt, weil der RT-DETR-Export mit aktuellem torch / transformers nicht verlustfrei funktioniert |
 | 5 | ByteTrack, One-Euro-Filter | umgesetzt, einziger Tracker |
 | 6 | Detektor RT-DETRv2 (`PekingU/rtdetr_v2_r18vd`, NMS-frei) | umgesetzt, YoloV4 entfernt; seitenverhältnistreue Eingabe (640 x 352 bei 16:9, ~28 statt 33.8 GMACs von YoloV4) |
-| 7 | Konfidenz aus Heatmap-Statistik | umgesetzt (`pedrec_pose_conf_head_heatmap.py`) |
+| 7 | Konfidenz aus Heatmap-Statistik, lokalen Neck-Features und Cross-Joint-Kontext | umgesetzt (`pedrec_pose_conf_head_heatmap.py`) |
 | 8 | Backbone und UDP | HGNetV2-B3 (ImageNet SSLD) + FPN-Neck statt ResNet-50 + Deconvs: 2.45 statt 6.28 GMACs pro Crop, gleiche 64 x 48 Heatmaps; UDP als einzige Konvention; Trainingskette auf zwei Stages ab ImageNet verkürzt |
 | 9 | ST-GCN statt ResNet-50 auf dem EHPI-Bild | umgesetzt (`ehpi_stgcn.py`, 0.2 Mio. Parameter, 116 statt 167 MMACs pro Sequenz, gleiche EHPI-Daten) |
 | 10 | Lifting über die Zeit | umgesetzt: kausaler zeitlicher Lifter pro Track (`pose_lifter.py`, 27 Frames, 0.7 Mio. Parameter, ~1 ms für alle Tracks); SMPL bewusst nicht (eigenes Modell, kein Mehrwert für die Pipeline) |

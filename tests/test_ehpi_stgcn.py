@@ -24,3 +24,18 @@ def test_forward_and_backward_on_ehpi_input():
     out.sum().backward()
     assert net.blocks[0].gcn.adaptive.grad is not None
     assert sum(p.numel() for p in net.parameters()) < 3_000_000
+
+
+def test_stgcn_distinguishes_current_frame_from_past():
+    """Global+last temporal pooling must respond differently when an action happens at the end vs. the beginning."""
+    torch.manual_seed(0)
+    net = EhpiStGcn(num_actions=20).eval()
+    early = torch.zeros(1, 3, 32, 64)
+    late = torch.zeros(1, 3, 32, 64)
+    burst = torch.randn(1, 3, 32, 8)
+    early[:, :, :, :8] = burst
+    late[:, :, :, -8:] = burst
+    with torch.no_grad():
+        out_early = net(early)
+        out_late = net(late)
+    assert not torch.allclose(out_early, out_late, atol=1e-3)

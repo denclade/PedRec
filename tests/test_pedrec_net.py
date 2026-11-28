@@ -115,8 +115,42 @@ def test_heatmap_statistics():
     peaked[0, 0, 30, 20] = 20.0
     flat = torch.zeros(1, 1, 64, 48)
     stats = heatmap_statistics(torch.cat([peaked, flat], dim=1))
+    assert stats.shape == (1, 2, 7)
     assert stats[0, 0, 0] > 0.99 and stats[0, 0, 1] < 0.01 and stats[0, 0, 2] < 0.01  # peak, entropy, spread
     assert stats[0, 1, 0] < 0.01 and stats[0, 1, 1] > 0.99 and stats[0, 1, 2] > 0.3
+    assert abs(float(stats[0, 0, 3]) - 20.0 / 47.0) < 1e-3 and abs(float(stats[0, 0, 4]) - 30.0 / 63.0) < 1e-3
+    assert stats[0, 0, 5] > 0.9 and abs(float(stats[0, 1, 5])) < 1e-5  # max logit contrast
+
+
+def test_pose_3d_head_enforces_canonical_pelvis_consistency(net):
+    from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINT as J
+    net.eval()
+    with torch.no_grad():
+        _, pose_3d, *_ = net(torch.randn(2, 3, 256, 192))
+    hip_center = pose_3d[:, J.hip_center.value, :3]
+    hip_mid = 0.5 * (pose_3d[:, J.left_hip.value, :3] + pose_3d[:, J.right_hip.value, :3])
+    assert torch.allclose(hip_center, torch.full_like(hip_center, 0.5), atol=1e-6)
+    assert torch.allclose(hip_mid, torch.full_like(hip_mid, 0.5), atol=1e-5)
+
+
+def test_conf_head_uses_neck_features_and_cross_joint_context():
+    from pedrec.networks.net_pedrec.pedrec_pose_conf_head_heatmap import PedRecPoseConfHeadHeatmap
+    torch.manual_seed(0)
+    cfg = PedRecNetConfig()
+    head = PedRecPoseConfHeadHeatmap(cfg).eval()
+    hm2d = torch.randn(1, 26, 64, 48)
+    hm3d = torch.randn(1, 26, 64, 48)
+    neck_a = torch.randn(1, cfg.model.head_channels, 64, 48)
+    neck_b = neck_a + 3.0
+    hm2d_mod = hm2d.clone()
+    hm2d_mod[:, 10] += 5.0  # change only joint 10
+    with torch.no_grad():
+        _, logits_a = head(hm2d, hm3d, neck_a)
+        _, logits_b = head(hm2d, hm3d, neck_b)
+        _, logits_mod = head(hm2d_mod, hm3d, neck_a)
+    assert not torch.allclose(logits_a, logits_b, atol=1e-3)
+    # Cross-joint context: modifying joint 10 affects other joints' logits too
+    assert not torch.allclose(logits_a[:, :10], logits_mod[:, :10], atol=1e-5)
 
 
 def test_soft_argmax_and_depth_stay_fp32_under_bf16_autocast():

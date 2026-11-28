@@ -113,7 +113,7 @@ class EhpiStGcn(nn.Module):
             in_channels = out_channels
         self.blocks = nn.Sequential(*blocks)
         self.dropout = nn.Dropout(0.3)
-        self.fc = nn.Linear(in_channels, num_actions)
+        self.fc = nn.Linear(in_channels * 2, num_actions)
 
     def forward(self, ehpi: torch.Tensor) -> torch.Tensor:
         """ehpi: B x 3 x rows (>= 26, EHPI joint order) x T -> B x num_actions logits"""
@@ -121,5 +121,7 @@ class EhpiStGcn(nn.Module):
         n, c, t, v = x.shape
         x = self.data_bn(x.permute(0, 1, 3, 2).reshape(n, c * v, t)).view(n, c, v, t).permute(0, 1, 3, 2)
         x = self.blocks(x)
-        x = x.mean(dim=(2, 3))
+        x = x.mean(dim=3)  # B x C x T'
+        # Combine full-window temporal context with the current (last) frame for responsive live predictions.
+        x = torch.cat((x.mean(dim=2), x[:, :, -1]), dim=1)
         return self.fc(self.dropout(x))

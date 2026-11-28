@@ -31,7 +31,7 @@ class PedRecNet(nn.Module):
         self.backbone = PedRecBackbone(cfg, pretrained=pretrained_backbone)
         self.neck = PedRecNeck(self.backbone.channels, model.neck_channels, model.head_channels)
         self.head_pose_2d = PedRecPose2DHead(model.head_channels, model.num_joints)
-        self.head_pose_3d = PedRecPose3DHead(model.head_channels, model.num_joints)
+        self.head_pose_3d = PedRecPose3DHead(model.head_channels, model.num_joints, model.pose_3d_channels)
         self.head_orientation = PedRecOrientationsHead(cfg, in_channels=self.backbone.channels[-1])
         self.head_conf = PedRecPoseConfHeadHeatmap(cfg)
 
@@ -40,7 +40,7 @@ class PedRecNet(nn.Module):
         x_neck = self.neck(features)
         pose_coords_2d, pose_map_2d = self.head_pose_2d(x_neck)
         pose_coords_3d, pose_map_3d = self.head_pose_3d(x_neck)
-        pose_conf, conf_logits = self.head_conf(pose_map_2d, pose_map_3d)
+        pose_conf, conf_logits = self.head_conf(pose_map_2d, pose_map_3d, x_neck)
         pose_conf = torch.unsqueeze(pose_conf, dim=2)
         pose_coords_2d = torch.cat([pose_coords_2d, pose_conf.to(pose_coords_2d.dtype)], dim=2)
         pose_coords_3d = torch.cat([pose_coords_3d, pose_conf.to(pose_coords_3d.dtype)], dim=2)
