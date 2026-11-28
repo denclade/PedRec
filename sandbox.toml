@@ -1,0 +1,21 @@
+# PedRec development sandbox (dev-sandbox MicroVM, CPU only).
+# Training and GPU tests run on the host via `mise run` (or add "nvidia" + [nvidia] pciDevices for VFIO).
+name = "pedrec"
+profiles = ["python", "ml", "desktop"]
+ports = []
+vcpu = 8
+mem = 12288
+diskSize = 65536
+workspaceProtocol = "virtiofs"
+workspaceCache = "never"
+
+[extraEnv]
+PEDREC_CONTI01_DIR = "/mnt/conti01"
+
+# Conti01 dataset: optional read-only host share (source from PEDREC_CONTI01_DIR, .env, or default).
+[[hostShares]]
+tag = "conti01"
+envVar = "PEDREC_CONTI01_DIR"
+default = "/mnt/DataNVME/datasets/Conti01"
+mountPoint = "/mnt/conti01"
+readOnly = true
