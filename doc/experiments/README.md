@@ -69,43 +69,51 @@ the log) is overwritten by its protocol once it is finished.
   `eval:h36m` the standard 17 joints. `v2-2026-10-28` R2E39 adapted: 74.8 mm (21) / 66.2 mm (17).
 * **v1 reference network**: `p2d3d_c_o_h36m_sim_mebow` (demo, SIM-C01 results of the lifter / action recognition).
 
-## Summary (state 2026-10-29)
+## Summary (state 2026-12-01)
 
-`v2-2026-10-28` is finished (p2d_c R2E60, p2d3d_c_o R2E40). The best checkpoint of p2d3d_c_o is R2E39
-(`experiment_pedrec_v2_p2d3d_c_o_0_best.pth`), R2E40 differs by at most 0.1 in every metric. H36M MPJPE is flat from
-~R2E25 on (74.6-74.9 mm), SIM / Fit3D / AIST++ still improve slightly until the end.
+`v2-2026-11-30` (after commits `228d8cd`, `0f4e0b2`, `5f391be`: upgraded neck 256/128, dedicated 3D head 256 with
+dilated ResBlock and structural hip-centering, upgraded confidence head, linear chord `BiternionLoss`, 1D adapter root
+with `reg=1e-4`, training bugfixes) is finished (`p2d_c` R2E60 = best, `p2d3d_c_o` best = R2E34, last = R2E40).
+`v2-2026-10-30` (spine-only adapter root with `reg=1e-6`, `p2d_c` best = R2E59, `p2d3d_c_o` best = R2E37) is also
+recorded in [results.csv](results.csv).
+
+In `v2-2026-11-30`, the H36M adapter root offset shrank to `0.014 * neck` (vs. `0.731 * spine_center - 0.184 * neck`
+in `v2-2026-10-30`), and Kendall task weights shifted from orientation-heavy (`exp(-s)` 2D/3D/ori/conf = 123/108/146/4.2)
+to 3D-focused (136/234/108/9.7).
 
 ### 2D (training validation)
 
-| Metric | v1 p2d_c (COCO only) | v1 reference (mebow) | v2-10-23 p2d_c | v2-10-23 p2d3d_c_o R2E28 | v2-10-28 p2d_c R2E60 | v2-10-28 p2d3d_c_o R2E39 |
-| --- | --- | --- | --- | --- | --- | --- |
-| COCO PCK@0.05 | 56.44 | 53.72 | 55.11 | 54.65 | 56.82 | 55.70 |
-| COCO PCK@0.2 | 92.68 | 91.88 | 92.15 | 92.05 | 92.90 | 92.46 |
-| H36M PCK@0.05 | 17.64 | 61.23 | 65.30 | 64.63 | 63.71 | 63.28 |
-| H36M PCK@0.2 | 53.17 | 92.66 | 93.72 | 93.69 | 93.64 | 93.60 |
-| Fit3D PCK@0.05 | - | - | 43.32 ¹ | 43.63 ¹ | 54.04 | 55.00 |
-| AIST++ PCK@0.05 | - | - | 72.93 | 72.36 | 72.94 | 72.28 |
-| SIM PCK@0.05 | (30.15) ² | 97.12 ² | 99.35 ² | 98.16 ² | 67.61 | 66.90 |
+| Metric | v1 p2d_c (COCO only) | v1 reference (mebow) | v2-10-28 p2d_c R2E60 | v2-10-28 p2d3d_c_o R2E39 | v2-10-30 p2d_c R2E59 | v2-10-30 p2d3d_c_o R2E37 | v2-11-30 p2d_c R2E60 | v2-11-30 p2d3d_c_o R2E34 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| COCO PCK@0.05 | 56.44 | 53.72 | 56.82 | 55.70 | 56.78 | 55.42 | 58.10 | 56.89 |
+| COCO PCK@0.2 | 92.68 | 91.88 | 92.90 | 92.46 | 92.90 | 92.54 | 92.97 | 92.44 |
+| COCO JointAcc | 0.90 | 0.89 | 0.82 | 0.84 | 0.83 | 0.83 | 0.91 | 0.91 |
+| H36M PCK@0.05 | 17.64 | 61.23 | 63.71 | 63.28 | 64.78 | 63.13 | 64.50 | 64.77 |
+| H36M PCK@0.2 | 53.17 | 92.66 | 93.64 | 93.60 | 93.63 | 93.55 | 93.92 | 93.85 |
+| Fit3D PCK@0.05 | - | - | 54.04 | 55.00 | 56.57 | 56.78 | 59.69 | 56.91 |
+| AIST++ PCK@0.05 | - | - | 72.94 | 72.28 | 73.09 | 72.21 | 73.68 | 73.37 |
+| SIM PCK@0.05 | (30.15) ² | 97.12 ² | 67.61 | 66.90 | 67.83 | 67.80 | 66.53 | 66.81 |
 
 ### 3D and orientation (training validation)
 
-| Metric | v1 reference (mebow) | v1 without MEBOW | v2-10-23 p2d3d_c_o R2E28 | v2-10-28 p2d3d_c_o R2E39 |
-| --- | --- | --- | --- | --- |
-| H36M MPJPE mm | 64.37 | 64.50 | 87.74 | 74.78 ³ |
-| H36M PCJP / PCD | 0.80 / 0.92 | 0.79 / 0.92 | 0.73 / 0.90 | 0.77 / 0.91 |
-| Fit3D MPJPE mm | - | - | 65.38 ¹ | 55.38 ³ |
-| AIST++ MPJPE mm | - | - | 82.73 | 68.25 ³ |
-| SIM MPJPE mm | 15.13 ² | 17.69 ² | 56.42 ² | 65.73 |
-| COCO body phi ° (MEBOW) | 10.3 | 16.0 | 9.7 | 9.2 |
-| SIM body / head phi ° | 2.3 / 3.4 ² | 4.6 / 3.4 ² | 3.4 / 4.0 ² | 4.6 / 4.6 |
+| Metric | v1 reference (mebow) | v1 without MEBOW | v2-10-28 p2d3d_c_o R2E39 | v2-10-30 p2d3d_c_o R2E37 | v2-11-30 p2d3d_c_o R2E34 |
+| --- | --- | --- | --- | --- | --- |
+| H36M MPJPE mm | 64.37 | 64.50 | 74.78 ³ | 70.53 ³ | 61.58 ³ |
+| H36M PCJP / PCD | 0.80 / 0.92 | 0.79 / 0.92 | 0.77 / 0.91 | 0.77 / 0.91 | 0.81 / 0.92 |
+| Fit3D MPJPE mm | - | - | 55.38 ³ | 56.31 ³ | 47.22 ³ |
+| AIST++ MPJPE mm | - | - | 68.25 ³ | 67.95 ³ | 57.98 ³ |
+| SIM MPJPE mm | 15.13 ² | 17.69 ² | 65.73 | 62.84 | 57.74 |
+| SIM PCJP / PCD | 0.86 / 0.96 ² | 0.85 / 0.95 ² | 0.70 / 0.88 | 0.68 / 0.88 | 0.77 / 0.91 |
+| COCO body phi ° (MEBOW) | 10.3 | 16.0 | 9.2 | 9.2 | 9.2 |
+| SIM body / head phi ° | 2.3 / 3.4 ² | 4.6 / 3.4 ² | 4.6 / 4.6 | 4.6 / 4.6 | 3.4 / 3.4 |
 
 ### Evaluation scripts (`mise run eval:*`)
 
 | Metric | v1 p2d_c | v1 without MEBOW | v1 reference (mebow) | v2 |
 | --- | --- | --- | --- | --- |
 | COCO AP | 70.4 | 67.1 | 67.6 | not evaluated yet |
-| H36M MPJPE mm | - | 55.10 | 54.95 | 236.3 (`v2-2026-10-28`, canonical, see above) |
+| H36M MPJPE mm | - | 55.10 | 54.95 | 236.3 (`v2-2026-10-28`, canonical, see above); `v2-2026-11-30` pending |
 | MEBOW body phi mean ° / Acc22.5 % | - | 16.0 / 80.5 | 10.1 / 91.7 | not evaluated yet |
 | TUD body phi mean ° | - | 15.9 | 14.4 | not evaluated yet |
 
-¹ Fit3D legs mirrored. ² SIM validation set was part of the training. ³ validated in the dataset's joint convention.
+¹ Fit3D legs mirrored (in `v2-2026-10-23`, see [results.csv](results.csv)). ² SIM validation set was part of the training. ³ validated in the dataset's joint convention.
