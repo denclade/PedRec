@@ -339,6 +339,31 @@ def test_extract_network_from_checkpoint_with_convention_adapter(tmp_path, net):
     assert set(torch.load(output, weights_only=True)) == set(net.state_dict())
 
 
+def test_validate_pedrec_load_net_handles_adapter_and_plain_weights(tmp_path, net):
+    from pedrec.evaluations.validate_pedrec import load_net
+    device = torch.device("cpu")
+    mtl_path = str(tmp_path / "mtl_adapter.pth")
+    plain_path = str(tmp_path / "plain_net.pth")
+
+    loss_head = PedRecNetLossHead(device, use_convention_adapter=True)
+    with torch.no_grad():
+        loss_head.convention_adapter.offsets.fill_(0.05)
+    torch.save(PedRecNetMTLWrapper(net, loss_head).state_dict(), mtl_path)
+    torch.save(net.state_dict(), plain_path)
+
+    loaded_mtl = load_net(mtl_path, device)
+    assert loaded_mtl.loss_head.convention_adapter is not None
+    assert loaded_mtl.adapt_eval_outputs is True
+    assert torch.allclose(loaded_mtl.loss_head.convention_adapter.offsets, loss_head.convention_adapter.offsets)
+
+    loaded_canonical = load_net(mtl_path, device, adapt_eval_outputs=False)
+    assert loaded_canonical.adapt_eval_outputs is False
+
+    loaded_plain = load_net(plain_path, device)
+    assert loaded_plain.loss_head.convention_adapter is None
+    assert torch.equal(next(loaded_plain.model.parameters()), next(net.parameters()))
+
+
 def test_convention_adapter_describes_net_offsets_in_body_coordinates():
     from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINT as J
     from pedrec.networks.net_pedrec.pedrec_convention_adapter import ConventionAdapter, get_convention_index

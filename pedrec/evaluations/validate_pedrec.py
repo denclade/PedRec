@@ -39,14 +39,19 @@ def get_preds_mtl(outputs):
     }
 
 
-def load_net(weights_path: str, device: torch.device) -> PedRecNetMTLWrapper:
-    """Training checkpoint (MTL wrapper) or exported *_net.pth."""
-    net = PedRecNetMTLWrapper(load_pedrec_net(weights_path, device), PedRecNetLossHead(device))
+def load_net(weights_path: str, device: torch.device, adapt_eval_outputs: bool = True) -> PedRecNetMTLWrapper:
+    """Training checkpoint (MTL wrapper, with or without convention adapter) or exported *_net.pth."""
     state_dict = load_state_dict_file(weights_path)
-    if any(key.startswith("loss_head.") for key in state_dict.keys()):
+    has_loss_head = any(key.startswith("loss_head.") for key in state_dict)
+    has_adapter = any(key.startswith("loss_head.convention_adapter.") for key in state_dict)
+    loss_head = PedRecNetLossHead(device, use_convention_adapter=has_adapter)
+    if has_loss_head:
+        net = PedRecNetMTLWrapper(PedRecNet(PedRecNetConfig()), loss_head)
         net.load_state_dict(state_dict)
-    net.to(device)
-    return net
+    else:
+        net = PedRecNetMTLWrapper(load_pedrec_net(weights_path, device), loss_head)
+    net.adapt_eval_outputs = adapt_eval_outputs
+    return net.to(device).eval()
 
 
 def parse_args(argv=None):
@@ -59,6 +64,8 @@ def parse_args(argv=None):
     parser.add_argument("--no-coco", action="store_true", help="Skip the COCO validation set.")
     parser.add_argument("--no-sim", action="store_true", help="Skip the SIM validation set.")
     parser.add_argument("--no-h36m", action="store_true", help="Skip the Human3.6m validation set.")
+    parser.add_argument("--no-adapter", action="store_true",
+                        help="Validate canonical predictions without applying a loaded convention adapter.")
     parser.add_argument("--sim-val-subsampling", type=int, default=10)
     parser.add_argument("--cpu", action="store_true")
     return parser.parse_args(argv)
@@ -90,7 +97,7 @@ def main(argv=None):
     experiment_description.coco_val_dataset_cfg.use_mebow_orientation = True
     init_experiment(experiment_description.seed)
     device = get_device(use_gpu=not args.cpu)
-    net = load_net(weights, device)
+    net = load_net(weights, device, adapt_eval_outputs=not args.no_adapter)
 
     trans = transforms.Compose([
         transforms.ToTensor(),
