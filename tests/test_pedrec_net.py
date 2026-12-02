@@ -364,6 +364,44 @@ def test_validate_pedrec_load_net_handles_adapter_and_plain_weights(tmp_path, ne
     assert torch.equal(next(loaded_plain.model.parameters()), next(net.parameters()))
 
 
+def test_coco_to_results_reads_coco_id_from_dataset_annotations(tmp_path, net):
+    import pandas as pd
+    from pedrec.tools.resultwriters import coco_to_results
+
+    class _DummyCocoVal(torch.utils.data.Dataset):
+        annotations = [{"coco_id": 4201}, {"coco_id": 4202}]
+
+        def __len__(self):
+            return len(self.annotations)
+
+        def __getitem__(self, idx):
+            img = torch.zeros(3, 256, 192, dtype=torch.float32)
+            skeleton = np.zeros((26, 5), dtype=np.float32)
+            skeleton[:, 3:] = 1.0
+            orientation = np.zeros((2, 5), dtype=np.float32)
+            orientation[0, 4] = 1.0
+            return img, {
+                "idx": idx,
+                "center": np.array([100.0, 120.0], dtype=np.float32),
+                "scale": np.array([1.0, 1.0], dtype=np.float32),
+                "rotation": np.float32(0.0),
+                "skeleton": skeleton,
+                "orientation": orientation,
+                "img_path": f"00000000000{idx}.jpg",
+                "img_size": np.array([640.0, 480.0], dtype=np.float32),
+            }
+
+    weights_path = str(tmp_path / "net.pth")
+    torch.save(net.state_dict(), weights_path)
+    out_dir = str(tmp_path / "results")
+    coco_to_results.main(out_dir, "test_run", PedRecNetConfig(), _DummyCocoVal(), weights_path, num_workers=0)
+
+    pred_df = pd.read_pickle(tmp_path / "results" / "COCO_pred_df_test_run.pkl")
+    gt_df = pd.read_pickle(tmp_path / "results" / "COCO_gt_df_test_run.pkl")
+    assert pred_df["coco_id"].tolist() == [4201, 4202]
+    assert gt_df["coco_id"].tolist() == [4201, 4202]
+
+
 def test_convention_adapter_describes_net_offsets_in_body_coordinates():
     from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINT as J
     from pedrec.networks.net_pedrec.pedrec_convention_adapter import ConventionAdapter, get_convention_index

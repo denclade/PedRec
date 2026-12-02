@@ -78,7 +78,8 @@ def get_preds_mtl(outputs: torch.Tensor):
     }
 
 
-def main(output_dir: str, output_postfix: str, net_cfg, coco_val: CocoDataset, weights_path: str):
+def main(output_dir: str, output_postfix: str, net_cfg, coco_val: CocoDataset, weights_path: str,
+         num_workers: int = 12):
     init_experiment(42)
     device = get_device(use_gpu=True)
 
@@ -91,7 +92,7 @@ def main(output_dir: str, output_postfix: str, net_cfg, coco_val: CocoDataset, w
     # net.load_state_dict(torch.load("data/models/pedrec/experiment_pedrec_direct_4_net.pth"))
 
     batch_size = 48
-    data_loader = DataLoader(coco_val, batch_size=batch_size, shuffle=False, num_workers=12)
+    data_loader = DataLoader(coco_val, batch_size=batch_size, shuffle=False, num_workers=num_workers)
     net.eval()
     gt_rows = []
     result_rows = []
@@ -109,7 +110,7 @@ def main(output_dir: str, output_postfix: str, net_cfg, coco_val: CocoDataset, w
             preds = get_preds_mtl(outputs)
 
             idxs = labels["idx"].cpu().detach().numpy()
-            coco_ids = labels["coco_id"]
+            coco_ids = labels.get("coco_id")
             centers = labels["center"].cpu().detach().numpy()
             scales = labels["scale"].cpu().detach().numpy()
             rotations = labels["rotation"].cpu().detach().numpy()
@@ -126,9 +127,9 @@ def main(output_dir: str, output_postfix: str, net_cfg, coco_val: CocoDataset, w
 
             for i in range(0, pose2d_preds.shape[0]):
                 img_path = img_paths[i]
-                coco_id = coco_ids[i]
+                idx = int(idxs[i])
+                coco_id = int(coco_ids[i]) if coco_ids is not None else int(coco_val.annotations[idx]["coco_id"])
                 img_size = img_sizes[i]
-                idx = idxs[i]
 
                 pose2d_pred = pose2d_preds[i]
                 visibles = (pose2d_pred[:, 2] > 0.5).astype(np.int32)
