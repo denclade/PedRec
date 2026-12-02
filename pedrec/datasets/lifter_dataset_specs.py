@@ -36,7 +36,8 @@ def dataset_specs(paths):
         ("h36m", "H36M", "train", paths.h36m_train_dir, paths.h36m_train_filename, "h36m", "img_{id}.{type}", None),
         ("h36m", "H36M", "val", paths.h36m_val_dir, paths.h36m_val_filename, "h36m", "img_{id}.{type}", None),
         ("sim_rom", "SIM-ROM", "train", paths.sim_train_dir, paths.sim_train_filename, "sim", "view_{cam_name}-frame_{id}.{type}", None),
-        ("sim_circle", "SIM-Circle", "val", paths.sim_val_dir, paths.sim_val_filename, "sim", "view_{cam_name}-frame_{id}.{type}", None),
+        # SIM-Circle (rt_validate_3d.pkl) is excluded: each 110-frame clip is a 360 deg camera orbit (~85 deg per
+        # 27-frame window) rather than a normal video sequence, and it includes PoseNet training avatars.
         ("sim_c01", "SIM-C01", "train", paths.sim_c01_dir, paths.sim_c01_filename, "sim", "view_{cam_name}-frame_{id}.{type}", paths.sim_c01_results_filename),
         ("sim_c01", "SIM-C01", "val", paths.sim_c01_val_dir, paths.sim_c01_val_filename, "sim", "view_{cam_name}-frame_{id}.{type}", paths.sim_c01_val_results_filename),
     ]:

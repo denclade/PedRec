@@ -305,7 +305,7 @@ the first epoch. A warning is logged if more than half of the optimizer steps ar
 
 ## Temporal 3D lifter
 Run `mise run train:lifter:data` after training PedRecNet. It generates canonical 2D/3D predictions from the current
-final `p2d3d_c_o` checkpoint on available images of **Human3.6m, SIM-ROM, SIM-Circle, SIM-C01, MPI-INF-3DHP, Fit3D and
+final `p2d3d_c_o` checkpoint on available images of **Human3.6m, SIM-ROM, SIM-C01, MPI-INF-3DHP, Fit3D and
 AIST++**, for their available train/val splits. It uses the annotated person boxes, without detector/tracker or
 training augmentation. Sequence frames without extracted images are skipped. AMASS has no RGB images and remains
 a source of GT-based inputs. Dataframes without valid annotations are not useful validation sets.

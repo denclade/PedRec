@@ -206,3 +206,16 @@ def test_training_with_sparse_native_gt_and_frozen_adapter(tmp_path):
     metadata = json.loads((tmp_path / "lifter.pth.json").read_text())
     assert metadata["frozen_adapter_for_prediction_loss"]
     assert sum(metadata["input_counts"].values()) == 12
+
+
+def test_dataset_specs_excludes_sim_circle_camera_orbit(tmp_path):
+    paths = get_experiment_paths(str(tmp_path))
+    for directory, filename in [
+        (paths.sim_train_dir, paths.sim_train_filename),
+        (paths.sim_val_dir, paths.sim_val_filename),
+    ]:
+        Path(directory).mkdir(parents=True, exist_ok=True)
+        (Path(directory) / filename).write_bytes(b"")
+    names = {spec.name for spec in dataset_specs(paths)}
+    assert "sim_rom" in names
+    assert "sim_circle" not in names

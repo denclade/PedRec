@@ -135,7 +135,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", default=None)
     parser.add_argument("--weights", default=None, help="Pose MTL checkpoint; default final p2d3d_c_o checkpoint")
-    parser.add_argument("--datasets", nargs="+", default=None, help="h36m sim_rom sim_circle sim_c01 mpi_inf_3dhp fit3d aistpp")
+    parser.add_argument("--datasets", nargs="+", default=None, help="h36m sim_rom sim_c01 mpi_inf_3dhp fit3d aistpp")
     parser.add_argument("--split", choices=["train", "val", "all"], default="all")
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--num-workers", type=int, default=4)
@@ -152,7 +152,7 @@ def main(argv=None):
     paths = get_experiment_paths(args.data_dir)
     specs = dataset_specs(paths)
     if args.datasets:
-        known = {"h36m", "sim_rom", "sim_circle", "sim_c01", "mpi_inf_3dhp", "fit3d", "aistpp", "amass"}
+        known = {"h36m", "sim_rom", "sim_c01", "mpi_inf_3dhp", "fit3d", "aistpp", "amass"}
         unknown = set(args.datasets) - known
         if unknown:
             raise ValueError(f"Unknown datasets: {sorted(unknown)}")
