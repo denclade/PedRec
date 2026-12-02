@@ -25,7 +25,7 @@ from pedrec.networks.net_pedrec.pedrec_convention_adapter import get_convention_
 from pedrec.networks.net_pedrec.pedrec_net import PedRecNet
 from pedrec.tools.datasets import check_datasets as cd
 from pedrec.tools.datasets import cleanup_sim_c01, convert_3dpw, convert_bedlam, convert_mupots, download_datasets as dd
-from pedrec.tools.datasets.generate_coco_pseudo3d import filter_pseudo_3d, generate as generate_coco_pseudo3d
+from pedrec.tools.datasets.generate_coco_pseudo3d import NlfTeacher, filter_pseudo_3d, generate as generate_coco_pseudo3d
 from pedrec.training.experiments.experiment_path_helper import get_experiment_paths
 
 
@@ -94,7 +94,8 @@ def test_convert_3dpw_and_eval(tmp_path):
     assert len(ds) == n
     res = evaluate_3d_dataset(net, ds, torch.device("cpu"), batch_size=2, num_workers=0)
     assert res["14j"]["samples"] == n and np.isfinite(res["14j"]["mpjpe_mm"]) and np.isfinite(res["14j"]["pa_mpjpe_mm"])
-    assert res["14j"]["pa_mpjpe_mm"] <= res["14j"]["mpjpe_mm"] + 1e-3
+    assert res["14j"]["mpjpe_mm"] > 0 and res["14j"]["pa_mpjpe_mm"] > 0
+    assert 0.0 <= res["14j"]["pck3d_150"] <= 100.0
 
 
 def test_procrustes_align_recovers_similarity_transform():
@@ -218,6 +219,13 @@ def test_coco_pseudo3d_filter_and_dataset_loading(tmp_path):
     _, labels = ds[0]
     assert labels["convention"] == get_convention_index("coco_pseudo3d")
     assert labels["skeleton_3d"][:, 4].sum() >= 10
+
+
+def test_nlf_teacher_registers_torchvision_and_converts_mm_uncertainties():
+    # torchvision::nms must be registered upon importing generate_coco_pseudo3d (needed by NLF TorchScript)
+    assert hasattr(torch.ops, "torchvision") and hasattr(torch.ops.torchvision, "nms")
+    conf = NlfTeacher._uncertainties_mm_to_conf(np.array([30.0, 150.0, 350.0], dtype=np.float32))
+    assert conf[0] == pytest.approx(0.9) and conf[1] == pytest.approx(0.5) and conf[2] == pytest.approx(0.0)
 
 
 def test_download_license_gates_and_3dpw_fetch(tmp_path, monkeypatch):

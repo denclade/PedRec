@@ -27,6 +27,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 import torch
+import torchvision  # noqa: F401 - registers torchvision::nms and custom ops needed by NLF TorchScript
 from tqdm import tqdm
 
 from pedrec.configs.default_paths import get_data_root
@@ -149,8 +150,20 @@ class NlfTeacher:
     """Wrapper around the NLF-L TorchScript release (``nlf_l_multi_0.3.2.torchscript``)."""
 
     def __init__(self, weights_path: str, device: torch.device):
+        import torchvision  # noqa: F401 - ensure torchvision::nms op is registered before torch.jit.load
         self.device = device
         self.model = torch.jit.load(weights_path, map_location=device).eval()
+        self._estimate_fn = (
+            getattr(self.model, "estimate_parametric_batched", None)
+            or getattr(self.model, "estimate_smpl_batched")
+        )
+
+    @staticmethod
+    def _uncertainties_mm_to_conf(unc_mm: np.ndarray, max_unc_mm: float = 300.0) -> np.ndarray:
+        """Converts NLF per-joint uncertainties (mm, or normalized [0, 1] if <= 1) into confidence in [0, 1]."""
+        if unc_mm.size and float(np.nanmax(unc_mm)) <= 1.5:
+            return np.clip(1.0 - unc_mm, 0.0, 1.0)
+        return np.clip(1.0 - unc_mm / max_unc_mm, 0.0, 1.0)
 
     @torch.inference_mode()
     def __call__(self, image_rgb: np.ndarray, bboxes_xywh: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -163,7 +176,8 @@ class NlfTeacher:
         boxes = torch.as_tensor(bboxes_xywh, dtype=torch.float32, device=self.device)
         if boxes.shape[-1] == 4:
             boxes = torch.cat([boxes, torch.ones((m, 1), device=self.device)], dim=-1)
-        pred = self.model.estimate_smpl_batched(frame, [boxes])
+        with torch.device(self.device):
+            pred = self._estimate_fn(frame, [boxes])
         j3d = pred["joints3d"][0].float().cpu().numpy()  # M x K x 3 (mm in NLF)
         j2d = pred["joints2d"][0].float().cpu().numpy() if "joints2d" in pred else None
         if j2d is None:
@@ -183,10 +197,10 @@ class NlfTeacher:
                 supported[p_idx] = True
         conf = np.ones((m, NUM_JOINTS), dtype=np.float32)
         if "joint_uncertainties" in pred:
-            unc = pred["joint_uncertainties"][0].float().cpu().numpy()
+            unc_conf = self._uncertainties_mm_to_conf(pred["joint_uncertainties"][0].float().cpu().numpy())
             for p_idx, s_idx in NLF_SMPL24_TO_PEDREC.items():
-                if s_idx < unc.shape[1]:
-                    conf[:, p_idx] = np.clip(1.0 - unc[:, s_idx], 0.0, 1.0)
+                if s_idx < unc_conf.shape[1]:
+                    conf[:, p_idx] = unc_conf[:, s_idx]
         return pred_2d, pred_3d, supported, conf
 
 
