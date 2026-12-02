@@ -92,6 +92,32 @@ AMASS (Mahmood et al., ICCV 2019, https://amass.is.tue.mpg.de), registration + n
 TUD multiview pedestrians (Andriluka et al., CVPR 2010), orientation evaluation only (eval:tud-orientation):
     https://www.mpi-inf.mpg.de/departments/computer-vision-and-machine-learning/research/people-detection-pose-estimation-and-tracking/monocular-3d-pose-estimation-and-tracking-by-detection
     Extract to datasets/cvpr10_multiview_pedestrians.""",
+    "3dpw": """\
+3DPW (3D Poses in the Wild; von Marcard et al., ECCV 2018; https://virtualhumans.mpi-inf.mpg.de/3dpw/),
+non-commercial scientific research license, ~8.8 GB (imageFiles.zip 4.3 GB + sequenceFiles.zip 4.5 GB):
+    mise run download:datasets:3dpw --accept-license
+    then mise run data:convert:3dpw
+    Evaluate with: mise run eval:3dpw   (keep the test split strictly for evaluation, never train on it)""",
+    "mupots": """\
+MuPoTS-3D (Mehta et al., 3DV 2018; https://vcai.mpi-inf.mpg.de/projects/SingleShotMultiPerson/),
+non-commercial research license, ~5.6 GB (20 outdoor multi-person test sequences):
+    mise run download:datasets:mupots --accept-license
+    then mise run data:convert:mupots
+    Evaluate with: mise run eval:mupots""",
+    "bedlam": """\
+BEDLAM v1 MP4 (Black et al., CVPR 2023; https://huggingface.co/datasets/Intelligent-Systems/BEDLAM),
+non-commercial research license, ~20 GB for MP4 movies + annotations (instead of 2.44 TB PNGs):
+    1. Accept the license on https://huggingface.co/datasets/Intelligent-Systems/BEDLAM and log in (`hf auth login`)
+    2. mise run download:datasets:bedlam --accept-license
+    3. mise run data:convert:bedlam   (extracts every 10th frame by default -> ~160k diverse 3D training images)""",
+    "coco-pseudo3d": """\
+COCO 2017 3D Pseudo Ground Truth (0 GB new images, ~150-250 MB dataframe; filtered against real COCO 2D GT):
+    Generates 2D-reprojection-verified 3D labels on COCO train2017 using NLF-L (Sarandi & Pons-Moll, NeurIPS 2024):
+    mise run data:coco:pseudo3d --download-teacher   (runs once on CUDA GPU, then picked up automatically by train:pedrec)""",
+    "emdb": """\
+EMDB (Electromagnetic Database of Global 3D Human Pose and Shape in the Wild; Kaufmann et al., ICCV 2023;
+https://ait.ethz.ch/emdb), academic research access form required, ~15-35 GB (81 indoor/outdoor sequences, 105k frames):
+    Request access on https://ait.ethz.ch/emdb and extract to datasets/EMDB.""",
 }
 
 
@@ -383,6 +409,86 @@ def get_aistpp(datasets: str, accept_terms: bool, views: List[str], max_sequence
     log("done, convert with: mise run data:convert:aistpp")
 
 
+PW3D_BASE_URL = "https://virtualhumans.mpi-inf.mpg.de/3dpw"
+
+
+def get_3dpw(datasets: str, accept_license: bool, keep_archives: bool):
+    if not accept_license:
+        raise SystemExit("3DPW is licensed for non-commercial scientific research only. Read the license on "
+                         "https://virtualhumans.mpi-inf.mpg.de/3dpw/ and pass --accept-license.")
+    root = os.path.join(datasets, "3DPW")
+    for name, target_sub, marker in (
+        ("sequenceFiles.zip", "sequenceFiles", "test"),
+        ("imageFiles.zip", "imageFiles", ""),
+    ):
+        target = os.path.join(root, target_sub)
+        if os.path.isdir(target) and (not marker or os.path.exists(os.path.join(target, marker))) and os.listdir(target):
+            log(f"exists: {target}")
+            continue
+        try:
+            archive = download(f"{PW3D_BASE_URL}/{name}", os.path.join(datasets, f"3dpw_{name}"))
+        except Exception as e:
+            raise SystemExit(
+                f"Automatic download of {name} failed ({e}).\n"
+                f"Download imageFiles.zip and sequenceFiles.zip after accepting the terms on "
+                f"https://virtualhumans.mpi-inf.mpg.de/3dpw/ and extract them into {root}/."
+            ) from e
+        extract(archive, target, keep_archives)
+    log("done, convert with: mise run data:convert:3dpw (and evaluate with: mise run eval:3dpw)")
+
+
+MUPOTS_EVAL_URLS = [
+    "https://vcai.mpi-inf.mpg.de/projects/SingleShotMultiPerson/mupots-3d-eval.zip",
+    "http://gvv.mpi-inf.mpg.de/projects/SingleShotMultiPerson/mupots-3d-eval.zip",
+]
+
+
+def get_mupots(datasets: str, accept_license: bool, keep_archives: bool):
+    if not accept_license:
+        raise SystemExit("MuPoTS-3D is licensed for non-commercial research only. Read the license on "
+                         "https://vcai.mpi-inf.mpg.de/projects/SingleShotMultiPerson/ and pass --accept-license.")
+    root = os.path.abspath(os.path.join(datasets, "MuPoTS-3D"))
+    tools = os.path.join(root, "download_tools")
+    download_and_extract(MUPOTS_EVAL_URLS, tools, "get_mupots-3d.sh", keep_archives)
+    script = os.path.join(tools, "get_mupots-3d.sh")
+    if not os.path.isfile(script):
+        raise SystemExit(f"Expected {script} in mupots-3d-eval.zip; download MultiPersonTestSet.zip manually into {root}.")
+    log("run get_mupots-3d.sh (~5.6 GB)")
+    subprocess.run(["bash", script], cwd=root, check=True)
+    log("done, convert with: mise run data:convert:mupots (and evaluate with: mise run eval:mupots)")
+
+
+BEDLAM_HF_REPO = "Intelligent-Systems/BEDLAM"
+
+
+def get_bedlam(datasets: str, accept_license: bool, patterns: Optional[List[str]] = None):
+    if not accept_license:
+        raise SystemExit("BEDLAM is licensed for non-commercial research only. Accept the license on "
+                         "https://huggingface.co/datasets/Intelligent-Systems/BEDLAM, run `hf auth login`, and "
+                         "pass --accept-license.")
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError as e:
+        raise SystemExit("huggingface_hub is required to download BEDLAM (`mise run setup`).") from e
+    root = os.path.abspath(os.path.join(datasets, "BEDLAM"))
+    allow = patterns or ["movies/*.mp4", "movies/**/*.mp4", "data/**/*.npz", "all_npz_12_training/**/*.npz", "*.csv"]
+    log(f"Downloading BEDLAM v1 MP4 + annotations from {BEDLAM_HF_REPO} -> {root} (patterns: {allow})")
+    try:
+        snapshot_download(
+            repo_id=BEDLAM_HF_REPO,
+            repo_type="dataset",
+            local_dir=root,
+            allow_patterns=allow,
+        )
+    except Exception as e:
+        raise SystemExit(
+            f"BEDLAM Hugging Face download failed ({e}).\n"
+            f"Make sure you accepted the license on https://huggingface.co/datasets/{BEDLAM_HF_REPO} "
+            "and authenticated via `hf auth login` or HF_TOKEN."
+        ) from e
+    log("done, convert with: mise run data:convert:bedlam")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--datasets-dir", default=None, help="Default: $PEDREC_DATA_DIR/datasets")
@@ -417,6 +523,14 @@ def main(argv=None):
                    help="Camera views c01 ... c09 (default: all).")
     p.add_argument("--max-sequences", type=int, default=None)
     p.add_argument("--workers", type=int, default=4)
+    p = sub.add_parser("3dpw", help="3DPW outdoor 3D pose benchmark (~8.8 GB)")
+    p.add_argument("--accept-license", action="store_true")
+    p = sub.add_parser("mupots", help="MuPoTS-3D outdoor multi-person 3D pose benchmark (~5.6 GB)")
+    p.add_argument("--accept-license", action="store_true")
+    p = sub.add_parser("bedlam", help="BEDLAM v1 MP4 movies + annotations via Hugging Face (~20 GB)")
+    p.add_argument("--accept-license", action="store_true")
+    p.add_argument("--patterns", nargs="*", default=None,
+                   help="Optional Hugging Face allow_patterns override (default: MP4 movies + npz annotations).")
     args = parser.parse_args(argv)
 
     datasets = args.datasets_dir or os.path.join(get_data_root(), "datasets")
@@ -437,6 +551,12 @@ def main(argv=None):
     elif args.command == "aistpp":
         get_aistpp(datasets, args.accept_terms, args.views, args.max_sequences, args.workers, args.keep_archives,
                    args.annotations_only)
+    elif args.command == "3dpw":
+        get_3dpw(datasets, args.accept_license, args.keep_archives)
+    elif args.command == "mupots":
+        get_mupots(datasets, args.accept_license, args.keep_archives)
+    elif args.command == "bedlam":
+        get_bedlam(datasets, args.accept_license, args.patterns)
 
 
 if __name__ == "__main__":

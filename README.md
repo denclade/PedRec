@@ -152,6 +152,10 @@ non-commercial research (COCO annotations: CC BY 4.0), check them before use.
 | **Fit3D** (new) | fitness exercises with large range of motion, 4 cameras; also HumanSC3D / CHI3D | PedRecNet 3D (images), lifter | registration (`info fit3d`), `mise run data:convert:fit3d` |
 | **AIST++** (new) | dance (jumps, spins, floor moves), 9 views, 10M frames | PedRecNet 3D (images), lifter | `mise run download:datasets:aistpp --accept-terms [--views c01 c05 --max-sequences 300]` (annotations 0.9 GB, videos: size printed before the download, a few hundred GB for all views; `--annotations-only` for the lifter only), `mise run data:convert:aistpp` |
 | **AMASS** (new) | 40+ hours of mocap as SMPL-H, incl. **PosePrior** (formerly MPI_Limits: joint limits / range of motion) | lifter only (no images) | registration (`info amass`), `mise run data:convert:amass` |
+| **3DPW** (new) | real outdoor 3D (moving phone camera + IMU, 60 sequences, ~33k frames, ~8.8 GB) | **outdoor 3D eval** (`eval:3dpw`, keep test split out of training) | `mise run download:datasets:3dpw --accept-license`, `mise run data:convert:3dpw` |
+| **MuPoTS-3D** (new) | real outdoor multi-person 3D with occlusions (20 sequences, ~8k frames, ~5.6 GB) | **outdoor 3D eval** (`eval:mupots`) | `mise run download:datasets:mupots --accept-license`, `mise run data:convert:mupots` |
+| **BEDLAM v1 MP4** (new) | photorealistic synthetic multi-person 3D (SMPL-X, ~20 GB MP4 instead of 2.44 TB PNGs) | PedRecNet 3D (images), lifter | accept license on HF + `hf auth login`, `mise run download:datasets:bedlam --accept-license`, `mise run data:convert:bedlam` |
+| **COCO 3D Pseudo-GT** (new) | 2D-GT-verified NLF-L 3D labels on COCO train2017 (0 GB new images, ~150-250 MB) | PedRecNet in-the-wild 3D (`--no-coco-pseudo3d` disables) | `mise run data:coco:pseudo3d --download-teacher` |
 
 The converters (`pedrec/tools/datasets/convert_*.py`) write PedRec dataframes (`<name>_{train,val}_pedrec.pkl`,
 images `img_<frame>.jpg`, same columns as the H36M / SIM dataframes: 26 joints 2D + 3D in mm relative to the hip,
@@ -163,10 +167,11 @@ anyway). Expect hours for the full MPI-INF-3DHP / AIST++ conversion (all frames 
 (disable with `--no-extra-3d`, sampled with the stage dataset weights, see below)
 and `train:lifter` adds the sequences. The new datasets have no orientation labels (orientation loss masked).
 
-Recommendations: AMASS (at least PosePrior + CMU) gives the temporal lifter a far larger pose / motion variety than
-H36M + SIM; Fit3D and AIST++ add real images of extreme poses (range of motion) for the 3D head of PedRecNet,
-MPI-INF-3DHP adds outdoor / unusual camera views. BEDLAM (synthetic, many people, 2D + 3D, registration) and
-AthletePose3D (sports, CVPR 2025) are further candidates but not integrated.
+Recommendations: for real-life outdoor 3D quality, start with **3DPW** (~8.8 GB) as an outdoor benchmark (`eval:3dpw`),
+generate **COCO 3D Pseudo-GT** (`data:coco:pseudo3d --download-teacher`, 0 GB new images) and add **BEDLAM v1 MP4**
+(~20 GB). **AMASS** (at least PosePrior + CMU) gives the temporal lifter a far larger pose / motion variety than
+H36M + SIM; Fit3D, AIST++ and MPI-INF-3DHP further broaden extreme poses and camera views. **EMDB** (`info emdb`) is
+another outdoor real-video option.
 
 The expected layout below the data root (see `pedrec/training/experiments/experiment_path_helper.py`, every path can be
 overridden there or via the script options):
@@ -364,6 +369,8 @@ The training uses the SIM-C01 skeleton dataframes and the PedRecNet results on t
 | --- | --- |
 | `mise run eval:pedrec --weights <ckpt>` | 2D / 3D pose, joint confidence and orientation metrics on COCO, SIM and Human3.6m (training validation code) |
 | `mise run eval:h36m --weights <net.pth>` | Per-action MPJPE on Human3.6m |
+| `mise run eval:3dpw --weights <net.pth>` | Outdoor 3D MPJPE / PA-MPJPE / 3D-PCK@150mm on 3DPW (default: test split) |
+| `mise run eval:mupots --weights <net.pth>` | Outdoor multi-person 3D-PCK@150mm / MPJPE / PA-MPJPE on MuPoTS-3D |
 | `mise run eval:coco-orientation --weights <net.pth>` | Body orientation accuracy on COCO (MEBOW) |
 | `mise run eval:tud-orientation --weights <net.pth>` | Body orientation accuracy on TUD |
 | `mise run eval:ehpi3d --variants gt_pred_64frames` | Action recognition metrics on SIM-C01 |

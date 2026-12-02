@@ -503,8 +503,10 @@ def parse_args(argv=None):
                         help="Train all datasets on the canonical (SIM) skeleton instead of mapping the predictions "
                              "to the joint convention of each dataset (hips, shoulders, head, hand / foot ends).")
     parser.add_argument("--no-extra-3d", action="store_true",
-                        help="Ignore the converted additional 3D datasets (MPI-INF-3DHP, Fit3D, AIST++), which are "
-                             "otherwise used for training and validation as soon as they exist.")
+                        help="Ignore the converted additional 3D datasets (MPI-INF-3DHP, Fit3D, AIST++, BEDLAM), "
+                             "which are otherwise used for training and validation as soon as they exist.")
+    parser.add_argument("--no-coco-pseudo3d", action="store_true",
+                        help="Ignore COCO 3D pseudo ground truth (coco_train_pseudo3d.pkl) even if present.")
     parser.add_argument("--resume", action="store_true",
                         help="Continue an interrupted training from <output-dir>/experiment_pedrec_v2_<stage>_<cycle>_state.pth.")
     stability = parser.add_argument_group("numerics / stability")
@@ -546,6 +548,8 @@ def main(argv=None):
                                              num_workers=args.num_workers,
                                              dataset_sampling_weights=dataset_weights,
                                              use_extra_3d=not args.no_extra_3d)
+    if args.no_coco_pseudo3d:
+        description.coco_train_dataset_cfg.use_pseudo_3d = False
     init_experiment(description.seed)
     device = get_device(use_gpu=not args.cpu)
     logger.info(f"Training stage '{stage.name}': {stage.description}")

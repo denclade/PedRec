@@ -107,8 +107,20 @@ run = "python pedrec/tools/datasets/download_datasets.py 3dhp"
 description = "AIST++ annotations (0.9 GB) + videos (AIST Dance DB terms: --accept-terms; all views: hundreds of GB, limit with --views c01 c05 --max-sequences 300; --annotations-only)"
 run = "python pedrec/tools/datasets/download_datasets.py aistpp"
 
+[tasks."download:datasets:3dpw"]
+description = "3DPW outdoor 3D pose benchmark (~8.8 GB, non-commercial research license: pass --accept-license)"
+run = "python pedrec/tools/datasets/download_datasets.py 3dpw"
+
+[tasks."download:datasets:mupots"]
+description = "MuPoTS-3D outdoor multi-person 3D pose benchmark (~5.6 GB, non-commercial license: pass --accept-license; needs wget)"
+run = "python pedrec/tools/datasets/download_datasets.py mupots"
+
+[tasks."download:datasets:bedlam"]
+description = "BEDLAM v1 MP4 movies + annotations via Hugging Face (~20 GB, gated non-commercial license: accept on HF, hf auth login, pass --accept-license)"
+run = "python pedrec/tools/datasets/download_datasets.py bedlam"
+
 [tasks."download:datasets:info"]
-description = "How to get a registration-only dataset: mise run download:datasets:info <h36m|fit3d|amass|mebow|tud|...>"
+description = "How to get a dataset: mise run download:datasets:info <h36m|fit3d|amass|mebow|tud|3dpw|mupots|bedlam|coco-pseudo3d|emdb>"
 run = 'python pedrec/tools/datasets/download_datasets.py info {{arg(name="name")}}'
 
 [tasks."data:h36m:images"]
@@ -134,6 +146,22 @@ run = "python pedrec/tools/datasets/convert_aistpp.py"
 [tasks."data:convert:amass"]
 description = "AMASS (e.g. PosePrior range of motion, CMU, BMLmovi) -> sequences for the 3D lifter; needs the SMPL-H model"
 run = "python pedrec/tools/datasets/convert_amass.py"
+
+[tasks."data:convert:3dpw"]
+description = "3DPW (sequenceFiles + imageFiles) -> PedRec dataframes (keep test split strictly for eval:3dpw)"
+run = "python pedrec/tools/datasets/convert_3dpw.py"
+
+[tasks."data:convert:mupots"]
+description = "MuPoTS-3D (TS1..TS20) -> PedRec evaluation dataframe (mupots_val_pedrec.pkl for eval:mupots)"
+run = "python pedrec/tools/datasets/convert_mupots.py"
+
+[tasks."data:convert:bedlam"]
+description = "BEDLAM v1 MP4 + npz annotations -> PedRec training/lifter dataframes (--frame-stride 10 by default)"
+run = "python pedrec/tools/datasets/convert_bedlam.py"
+
+[tasks."data:coco:pseudo3d"]
+description = "Generate 2D-GT-verified 3D pseudo ground truth on COCO train2017 via NLF-L (pass --download-teacher to fetch NLF-L TorchScript)"
+run = "python pedrec/tools/datasets/generate_coco_pseudo3d.py"
 
 # ------------------------------------------------------------------------------------------------------- demo / run
 [tasks.demo]
@@ -283,6 +311,14 @@ run = "python pedrec/evaluations/validate_pedrec.py"
 [tasks."eval:h36m"]
 description = "Per-action MPJPE of a PedRecNet on Human3.6m; --weights <file>"
 run = "python pedrec/evaluations/eval_h36m.py"
+
+[tasks."eval:3dpw"]
+description = "Outdoor 3D MPJPE / PA-MPJPE / 3D-PCK@150mm of a PedRecNet on 3DPW (default: test split); --weights <file>"
+run = "python pedrec/evaluations/eval_3dpw.py"
+
+[tasks."eval:mupots"]
+description = "Outdoor multi-person 3D-PCK@150mm / MPJPE / PA-MPJPE of a PedRecNet on MuPoTS-3D; --weights <file>"
+run = "python pedrec/evaluations/eval_mupots.py"
 
 [tasks."eval:coco-orientation"]
 description = "Body orientation accuracy on COCO (MEBOW); --weights <file>"

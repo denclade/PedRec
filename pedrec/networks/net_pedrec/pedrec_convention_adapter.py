@@ -30,7 +30,7 @@ import torch.nn as nn
 from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINT as J, SKELETON_PEDREC_LR_PAIRS
 
 # datasets with an own joint convention; SIM (all sets) is the canonical one and has no entry
-CONVENTIONS: List[str] = ["coco", "tud", "h36m", "mpi_inf_3dhp", "fit3d", "aistpp"]
+CONVENTIONS: List[str] = ["coco", "tud", "h36m", "mpi_inf_3dhp", "fit3d", "aistpp", "bedlam", "coco_pseudo3d"]
 NO_CONVENTION = -1  # canonical (SIM) or unknown: identity
 
 _TORSO = [J.left_hip, J.right_hip, J.hip_center, J.spine_center, J.neck, J.left_shoulder, J.right_shoulder]

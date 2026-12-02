@@ -13,6 +13,8 @@ class CocoDatasetConfig:
     half_body_prob: float = 0.3  # training: probability to crop to the upper or lower body
     random_erasing_prob: float = 0.3  # training: probability to erase a random rectangle (occlusion)
     color_jitter: float = 0.2  # training: max relative brightness / contrast / saturation change
+    use_pseudo_3d: bool = True  # automatically load coco_train_pseudo3d.pkl in TRAIN mode when present
+    skeleton_3d_range: int = 3000
 
 @dataclass
 class TudDatasetConfig:

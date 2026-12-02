@@ -208,6 +208,10 @@ def check_pedrec_training(paths, datasets: str, sampler: ImageSampler) -> Group:
     group.add("MEBOW orientation labels (COCO)", MISSING if missing else OK,
               (f"missing {missing[0]}; needed by p2d3d_c_o (orientation)" if missing else "train_hoe.json, val_hoe.json"),
               "mise run download:datasets:info mebow  (by e-mail from the MEBOW authors)")
+    pseudo3d = os.path.join(coco, "coco_train_pseudo3d.pkl")
+    group.add("COCO 3D pseudo-GT (optional)", OK if os.path.isfile(pseudo3d) else OPTIONAL,
+              pseudo3d if os.path.isfile(pseudo3d) else "not generated (recommended for in-the-wild 3D)",
+              "mise run data:coco:pseudo3d --download-teacher")
     # Human3.6m
     for split, root, filename in (("train", paths.h36m_train_dir, paths.h36m_train_filename),
                                   ("val", paths.h36m_val_dir, paths.h36m_val_filename)):
@@ -316,6 +320,11 @@ def check_extra_3d(datasets: str, data_root: str, sampler: ImageSampler) -> Tupl
             videos = count_files(os.path.join(root, "videos"), (".mp4",))
             raw_detail = f"{raw}/1408 sequences, {videos} videos"
             get = "mise run download:datasets:aistpp --accept-terms --views c01 c05 c09 (or --annotations-only)"
+        elif extra.name == "bedlam":
+            raw = len(glob.glob(os.path.join(root, "**", "*.npz"), recursive=True))
+            videos = len(glob.glob(os.path.join(root, "**", "*.mp4"), recursive=True))
+            raw_detail = f"{raw} annotation files, {videos} videos"
+            get = "mise run download:datasets:bedlam --accept-license (~20 GB MP4 via Hugging Face)"
         else:  # amass
             subsets = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))) \
                 if os.path.isdir(root) else []
@@ -353,6 +362,28 @@ def check_evaluation(paths) -> Group:
     tud = count_files(paths.tud_dir, (".png", ".jpg"), limit=10)
     group.add("TUD multiview pedestrians", OK if tud else OPTIONAL,
               paths.tud_dir if tud else "eval:tud-orientation only", "mise run download:datasets:info tud")
+    pw3d_root = os.path.join(paths.datasets_dir, "3DPW")
+    pw3d_test = os.path.join(pw3d_root, "pw3d_test_pedrec.pkl")
+    pw3d_raw = len(glob.glob(os.path.join(pw3d_root, "sequenceFiles", "test", "*.pkl")))
+    if os.path.isfile(pw3d_test):
+        group.add("3DPW outdoor 3D (test)", OK, pw3d_test)
+    elif pw3d_raw:
+        group.add("3DPW outdoor 3D (test)", PARTIAL, f"downloaded ({pw3d_raw} test seqs), not converted",
+                  "mise run data:convert:3dpw")
+    else:
+        group.add("3DPW outdoor 3D (test)", OPTIONAL, "eval:3dpw (primary real outdoor 3D benchmark, ~8.8 GB)",
+                  "mise run download:datasets:3dpw --accept-license")
+    mupots_root = os.path.join(paths.datasets_dir, "MuPoTS-3D")
+    mupots_df = os.path.join(mupots_root, "mupots_val_pedrec.pkl")
+    mupots_raw = len(glob.glob(os.path.join(mupots_root, "**", "TS*", "annot.mat"), recursive=True))
+    if os.path.isfile(mupots_df):
+        group.add("MuPoTS-3D outdoor 3D", OK, mupots_df)
+    elif mupots_raw:
+        group.add("MuPoTS-3D outdoor 3D", PARTIAL, f"downloaded ({mupots_raw}/20 seqs), not converted",
+                  "mise run data:convert:mupots")
+    else:
+        group.add("MuPoTS-3D outdoor 3D", OPTIONAL, "eval:mupots (multi-person outdoor 3D benchmark, ~5.6 GB)",
+                  "mise run download:datasets:mupots --accept-license")
     return group
 
 
@@ -443,6 +474,15 @@ def run(data_root: Optional[str] = None, samples: int = 200, color: Optional[boo
     steps = merge_steps([item.fix for group in groups for item in group.items
                          if item.status in (MISSING, PARTIAL) and item.fix])
     recommendations = []
+    if not os.path.isfile(os.path.join(paths.coco_dir, "coco_train_pseudo3d.pkl")):
+        recommendations.append("In-the-wild 3D (0 GB new images): generate 2D-verified 3D pseudo-GT on COCO train "
+                               "with NLF-L (mise run data:coco:pseudo3d --download-teacher)")
+    if not converted.get("bedlam"):
+        recommendations.append("In-the-wild 3D diversity (~20 GB): BEDLAM v1 MP4 (mise run download:datasets:bedlam "
+                               "--accept-license, then mise run data:convert:bedlam)")
+    if not os.path.isfile(os.path.join(datasets, "3DPW", "pw3d_test_pedrec.pkl")):
+        recommendations.append("Outdoor 3D benchmark (~8.8 GB): 3DPW test set for real-life MPJPE / PA-MPJPE "
+                               "(mise run download:datasets:3dpw --accept-license, then mise run data:convert:3dpw)")
     if not converted.get("amass"):
         recommendations.append("3D lifter: AMASS with at least PosePrior (= MPI_Limits, joint limits / range of "
                                "motion) and CMU "

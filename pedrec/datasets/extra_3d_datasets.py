@@ -27,6 +27,7 @@ EXTRA_3D_DATASETS: List[Extra3DDataset] = [
     Extra3DDataset("mpi_inf_3dhp", "MPI-INF-3DHP", "MPI-INF-3DHP", "mpi_inf_3dhp"),
     Extra3DDataset("fit3d", "Fit3D", "Fit3D", "fit3d"),
     Extra3DDataset("aistpp", "AIST++", "AIST++", "aistpp"),
+    Extra3DDataset("bedlam", "BEDLAM", "BEDLAM", "bedlam"),
     Extra3DDataset("amass", "AMASS", "AMASS", "amass", has_images=False),
 ]
 

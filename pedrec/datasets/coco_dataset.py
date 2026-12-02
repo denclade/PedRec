@@ -2,6 +2,7 @@ import contextlib
 import io
 import math
 import os
+import pickle
 from random import random
 from typing import List, Dict
 
@@ -18,10 +19,11 @@ from pedrec.datasets.dataset_helper import get_skeleton_2d_affine_transform
 from pedrec.models.constants.dataset_constants import DatasetType
 from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINTS
 from pedrec.models.data_structures import ImageSize
+from pedrec.networks.net_pedrec.pedrec_convention_adapter import get_convention_index
 from pedrec.utils.augmentation_helper import get_affine_transforms, get_normalization_size
 from pedrec.utils.bb_helper import get_center_bb_from_tl_bb, bb_to_center_scale
 from pedrec.utils.skeleton_helper import flip_lr_joints
-from pedrec.utils.skeleton_helper_3d import flip_lr_orientation
+from pedrec.utils.skeleton_helper_3d import flip_lr_orientation, flip_lr_joints_3d
 
 
 class CocoDataset(Dataset):
@@ -50,6 +52,8 @@ class CocoDataset(Dataset):
 
         self.transform = transform
         self.convention = -1  # joint convention (pedrec_convention_adapter.CONVENTIONS), -1 = canonical (SIM)
+        self.pseudo_3d_convention = get_convention_index("coco_pseudo3d")
+        self.pseudo_3d = self._load_pseudo_3d()
         self.classes = ['__background__'] + coco_classes
         self.num_classes = len(self.classes)
         self.num_non_humans = 0
@@ -68,6 +72,16 @@ class CocoDataset(Dataset):
         self.is_real_img = np.ones((1), dtype=np.float32)
         self.load_gt()
         self.__length = len(self.annotations)
+
+    def _load_pseudo_3d(self) -> Dict[int, np.ndarray]:
+        if self.mode != DatasetType.TRAIN or not getattr(self.cfg, "use_pseudo_3d", False):
+            return {}
+        path = os.path.join(self.dataset_path, "coco_train_pseudo3d.pkl")
+        if not os.path.isfile(path):
+            return {}
+        with open(path, "rb") as f:
+            data = pickle.load(f)
+        return data if isinstance(data, dict) else {}
 
     def get_mhbow_gt(self):
         if self.mode == DatasetType.TRAIN:
@@ -202,17 +216,22 @@ class CocoDataset(Dataset):
         img_orig = img.copy()
         orientation = annotations['orientation'].copy()
         skeleton = annotations['joints'].copy()
+        raw_p3d = self.pseudo_3d.get(annotations['coco_id'])
+        has_pseudo_3d = raw_p3d is not None
+        skeleton_3d = raw_p3d.copy() if has_pseudo_3d else self.threed_dummy.copy()
 
         center = annotations['center'].copy()
         scale = annotations['scale'].copy()
         rotation = 0
         half_body_applied = False
+        flipped = False
 
         if self.flip_all:
             img = img[:, ::-1, :]
             skeleton = flip_lr_joints(skeleton, img.shape[1])
             center[0] = img.shape[1] - center[0] - 1
             orientation = flip_lr_orientation(orientation)
+            flipped = True
 
         if self.mode == DatasetType.TRAIN:
             if random() < self.cfg.half_body_prob:
@@ -232,6 +251,7 @@ class CocoDataset(Dataset):
                 skeleton = flip_lr_joints(skeleton, img.shape[1])
                 center[0] = img.shape[1] - center[0] - 1
                 orientation = flip_lr_orientation(orientation)
+                flipped = not flipped
         trans, trans_inv = get_affine_transforms(center, scale, rotation, self.input_size, add_inv=True)
         # transx = get_affine_transform(center, scale, rotation, self.input_size)
         skeleton = get_skeleton_2d_affine_transform(skeleton, trans, self.input_size)
@@ -241,13 +261,26 @@ class CocoDataset(Dataset):
             scale = annotations['scale'].copy()
             rotation = 0
             half_body_applied = False
+            flipped = False
             skeleton = annotations['joints'].copy()
             trans, trans_inv = get_affine_transforms(center, scale, rotation, self.input_size, add_inv=True)
             # trans = get_affine_transform(center, scale, rotation, self.input_size)
             skeleton = get_skeleton_2d_affine_transform(skeleton, trans, self.input_size)
 
+        if has_pseudo_3d:
+            if rotation != 0:
+                # 3D labels are not rotated in-plane; fall back to normal 2D-only sample when rotated
+                skeleton_3d = self.threed_dummy.copy()
+                has_pseudo_3d = False
+            else:
+                if flipped:
+                    skeleton_3d = flip_lr_joints_3d(skeleton_3d)
+                half_range = self.cfg.skeleton_3d_range / 2.0
+                skeleton_3d[:, :3] = (skeleton_3d[:, :3] + half_range) / self.cfg.skeleton_3d_range
+
         if self.mode == DatasetType.TRAIN:
-            mask_targets_for_crop(skeleton, orientation=orientation, half_body=half_body_applied)
+            mask_targets_for_crop(skeleton, skeleton_3d if has_pseudo_3d else None,
+                                  orientation=orientation, half_body=half_body_applied)
 
         model_input = cv2.warpAffine(
             img,
@@ -276,7 +309,7 @@ class CocoDataset(Dataset):
         # returns model_input, skeleton, center, scale, rotation, is_real_img
         return model_input, {
             "skeleton": skeleton,
-            "skeleton_3d": self.threed_dummy,
+            "skeleton_3d": skeleton_3d,
             "center": center,
             "scale": scale,
             "rotation": rotation,
@@ -286,7 +319,7 @@ class CocoDataset(Dataset):
             "trans_inv": trans_inv.astype(np.float32),
             "img_path": img_path,
             "idx": index,
-            "convention": self.convention,
+            "convention": self.pseudo_3d_convention if has_pseudo_3d else self.convention,
             "img_size": annotations["img_size"],
             # "coco_id": annotations["coco_id"]
         }

@@ -26,11 +26,13 @@ IMAGENET_INIT = "imagenet"
 #     weighted by diversity, not by frame count (AIST++ triangulated, noisier labels)
 # Groups which are not present are ignored (shares of the others renormalized), see the protocol for the used shares.
 DATASET_WEIGHTS_2D: Tuple[Tuple[str, float], ...] = (
-    ("coco", 0.40), ("sim", 0.25), ("h36m", 0.15), ("mpi_inf_3dhp", 0.10), ("fit3d", 0.05), ("aistpp", 0.05))
+    ("coco", 0.40), ("sim", 0.25), ("h36m", 0.15), ("mpi_inf_3dhp", 0.10), ("fit3d", 0.05), ("aistpp", 0.05),
+    ("bedlam", 0.10))
 # 3D: Human3.6m 20 % (direct comparison with v1; p2d_c with 15 % stayed ~2 PCK@0.05 behind the former run on H36M),
-# COCO 25 % (the 2D pose is trained in p2d_c already)
+# COCO 25 % (2D + MEBOW + optional 3D pseudo-GT), BEDLAM 20 % when converted (auto-renormalized when absent)
 DATASET_WEIGHTS_3D: Tuple[Tuple[str, float], ...] = (
-    ("coco", 0.25), ("sim", 0.30), ("h36m", 0.20), ("mpi_inf_3dhp", 0.10), ("fit3d", 0.10), ("aistpp", 0.05))
+    ("coco", 0.25), ("sim", 0.30), ("h36m", 0.20), ("mpi_inf_3dhp", 0.10), ("fit3d", 0.10), ("aistpp", 0.05),
+    ("bedlam", 0.20))
 
 
 @dataclass(frozen=True)

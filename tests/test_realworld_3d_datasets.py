@@ -1,0 +1,269 @@
+"""Tests for real-world 3D datasets: 3DPW, MuPoTS-3D, BEDLAM, COCO 3D pseudo-GT, outdoor eval and downloaders."""
+import functools
+import http.server
+import json
+import os
+import pickle
+import threading
+import zipfile
+
+import cv2
+import numpy as np
+import pytest
+import scipy.io
+import torch
+from torchvision import transforms
+
+from pedrec.configs.dataset_configs import get_coco_dataset_cfg_default, get_h36m_val_dataset_cfg_default
+from pedrec.configs.pedrec_net_config import PedRecNetConfig
+from pedrec.datasets.coco_dataset import CocoDataset
+from pedrec.datasets.pedrec_dataset import PedRecDataset
+from pedrec.evaluations.eval_3dpw import PW3D_EVAL_14, compute_3d_metrics, evaluate_3d_dataset, procrustes_align
+from pedrec.models.constants.dataset_constants import DatasetType
+from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINT as J
+from pedrec.networks.net_pedrec.pedrec_convention_adapter import get_convention_index
+from pedrec.networks.net_pedrec.pedrec_net import PedRecNet
+from pedrec.tools.datasets import check_datasets as cd
+from pedrec.tools.datasets import convert_3dpw, convert_bedlam, convert_mupots, download_datasets as dd
+from pedrec.tools.datasets.generate_coco_pseudo3d import filter_pseudo_3d, generate as generate_coco_pseudo3d
+from pedrec.training.experiments.experiment_path_helper import get_experiment_paths
+
+
+def _standing_smpl24(num_frames: int = 4, z_m: float = 3.0) -> np.ndarray:
+    """Synthetic upright SMPL-24 joints in camera/world coords (meters, y down, z forward)."""
+    j = np.zeros((num_frames, 24, 3), dtype=np.float64)
+    j[:, :, 2] = z_m
+    j[:, 0] = [0.0, 0.0, z_m]       # pelvis
+    j[:, 1] = [0.1, 0.0, z_m]       # left_hip
+    j[:, 2] = [-0.1, 0.0, z_m]      # right_hip
+    j[:, 4] = [0.1, 0.45, z_m]      # left_knee
+    j[:, 5] = [-0.1, 0.45, z_m]     # right_knee
+    j[:, 6] = [0.0, -0.25, z_m]     # spine
+    j[:, 7] = [0.1, 0.85, z_m]      # left_ankle
+    j[:, 8] = [-0.1, 0.85, z_m]     # right_ankle
+    j[:, 10] = [0.1, 0.90, z_m + 0.1]
+    j[:, 11] = [-0.1, 0.90, z_m + 0.1]
+    j[:, 12] = [0.0, -0.55, z_m]    # neck
+    j[:, 15] = [0.0, -0.70, z_m]    # head
+    j[:, 16] = [0.18, -0.52, z_m]   # left_shoulder
+    j[:, 17] = [-0.18, -0.52, z_m]  # right_shoulder
+    j[:, 18] = [0.25, -0.25, z_m]   # left_elbow
+    j[:, 19] = [-0.25, -0.25, z_m]  # right_elbow
+    j[:, 20] = [0.28, 0.0, z_m]     # left_wrist
+    j[:, 21] = [-0.28, 0.0, z_m]    # right_wrist
+    j[:, 22] = [0.30, 0.08, z_m]
+    j[:, 23] = [-0.30, 0.08, z_m]
+    return j
+
+
+def test_convert_3dpw_and_eval(tmp_path):
+    root = tmp_path / "3DPW"
+    seq_dir = root / "sequenceFiles" / "test"
+    img_dir = root / "imageFiles" / "downtown_walk_00"
+    seq_dir.mkdir(parents=True)
+    img_dir.mkdir(parents=True)
+    n = 4
+    for i in range(n):
+        assert cv2.imwrite(str(img_dir / f"image_{i:05d}.jpg"), np.full((480, 640, 3), 120, np.uint8))
+    joints = _standing_smpl24(n)
+    cam_poses = np.repeat(np.eye(4, dtype=np.float64)[None], n, axis=0)
+    K = np.array([[600.0, 0.0, 320.0], [0.0, 600.0, 240.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    pkl_data = {
+        "sequence": "downtown_walk_00",
+        "jointPositions": [joints.reshape(n, 72)],
+        "cam_poses": cam_poses,
+        "cam_intrinsics": K,
+        "campose_valid": [np.ones(n, dtype=bool)],
+        "img_frame_ids": np.arange(n, dtype=np.int64),
+    }
+    with open(seq_dir / "downtown_walk_00.pkl", "wb") as f:
+        pickle.dump(pkl_data, f)
+
+    convert_3dpw.convert(str(root), str(root), splits=["test"])
+    df_path = root / "pw3d_test_pedrec.pkl"
+    assert df_path.is_file() and (root / "pw3d_test_seq.pkl").is_file()
+    assert (root / "images" / "downtown_walk_00" / "img_00001.jpg").is_file()
+
+    trans = transforms.Compose([transforms.ToTensor()])
+    val_cfg = get_h36m_val_dataset_cfg_default()
+    val_cfg.subsample = 1
+    net = PedRecNet(PedRecNetConfig()).eval()
+    net.init_weights()
+    ds = PedRecDataset(str(root), "pw3d_test_pedrec.pkl", DatasetType.VALIDATE, val_cfg,
+                       net.cfg.model.input_size, trans)
+    assert len(ds) == n
+    res = evaluate_3d_dataset(net, ds, torch.device("cpu"), batch_size=2, num_workers=0)
+    assert res["14j"]["samples"] == n and np.isfinite(res["14j"]["mpjpe_mm"]) and np.isfinite(res["14j"]["pa_mpjpe_mm"])
+    assert res["14j"]["pa_mpjpe_mm"] <= res["14j"]["mpjpe_mm"] + 1e-3
+
+
+def test_procrustes_align_recovers_similarity_transform():
+    rng = np.random.default_rng(42)
+    gt = rng.normal(size=(14, 3)) * 500.0
+    # Random proper rotation (det = +1) + scale + translation
+    q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+    if np.linalg.det(q) < 0:
+        q[:, 0] *= -1
+    pred = 1.35 * (gt @ q.T) + np.array([120.0, -80.0, 250.0])
+    aligned = procrustes_align(pred, gt)
+    assert np.allclose(aligned, gt, atol=1e-5)
+    m = compute_3d_metrics(pred[None], gt[None], np.ones((1, 14), dtype=bool), joint_subset=None)
+    assert m["pa_mpjpe_mm"] < 1e-4 and m["mpjpe_mm"] > 100.0
+
+
+def test_convert_mupots(tmp_path):
+    root = tmp_path / "MuPoTS-3D" / "MultiPersonTestSet" / "TS1"
+    root.mkdir(parents=True)
+    n = 3
+    for i in range(n):
+        assert cv2.imwrite(str(root / f"img_{i:06d}.jpg"), np.full((480, 640, 3), 90, np.uint8))
+    # Build MATLAB-style (n, 1) object array of structs
+    dtype = np.dtype([("isValidFrame", object), ("annot2", object), ("annot3", object)])
+    annots = np.empty((n, 1), dtype=object)
+    j3 = np.zeros((3, 17), dtype=np.float64)
+    j3[2, :] = 3000.0
+    j3[1, 0] = -800.0  # head_top
+    j3[0, 5] = 180.0; j3[1, 5] = -500.0  # left_shoulder
+    j3[0, 11] = 100.0; j3[1, 11] = 0.0   # left_hip
+    j2 = j3[:2] / (j3[2:3] / 600.0) + np.array([[320.0], [240.0]])
+    for i in range(n):
+        entry = np.empty((1, 1), dtype=dtype)
+        entry["isValidFrame"][0, 0] = np.array([[1]])
+        entry["annot2"][0, 0] = j2
+        entry["annot3"][0, 0] = j3
+        annots[i, 0] = entry
+    scipy.io.savemat(str(root / "annot.mat"), {"annotations": annots})
+
+    total = convert_mupots.convert(str(tmp_path / "MuPoTS-3D"), str(tmp_path / "MuPoTS-3D"))
+    assert total == n
+    assert (tmp_path / "MuPoTS-3D" / "mupots_val_pedrec.pkl").is_file()
+    assert (tmp_path / "MuPoTS-3D" / "images" / "TS1" / "img_00001.jpg").is_file()
+
+
+def test_convert_bedlam(tmp_path):
+    root = tmp_path / "BEDLAM"
+    (root / "movies" / "g1").mkdir(parents=True)
+    (root / "data" / "g1").mkdir(parents=True)
+    n = 12
+    video_path = root / "movies" / "g1" / "seq_01.mp4"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (640, 480))
+    for _ in range(n):
+        writer.write(np.full((480, 640, 3), 100, np.uint8))
+    writer.release()
+    joints = _standing_smpl24(n)
+    K = np.array([[600.0, 0.0, 320.0], [0.0, 600.0, 240.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    np.savez(root / "data" / "g1" / "seq_01.npz", joints_cam=joints, cam_int=K)
+
+    counts = convert_bedlam.convert(str(root), str(root), frame_stride=5, max_image_size=320, val_every=2, workers=0)
+    assert counts["train"] + counts["val"] == 3  # frames 0, 5, 10
+    assert (root / "bedlam_train_pedrec.pkl").is_file() and (root / "bedlam_val_pedrec.pkl").is_file()
+
+
+def test_coco_pseudo3d_filter_and_dataset_loading(tmp_path):
+    # 1. Unit test filter_pseudo_3d
+    n_j = 26
+    pred_2d = np.full((n_j, 2), 100.0, dtype=np.float32)
+    gt_2d = pred_2d.copy()
+    gt_vis = np.zeros(n_j, dtype=bool)
+    gt_vis[:17] = True
+    pred_supported = np.ones(n_j, dtype=bool)
+    pred_3d_cam = np.zeros((n_j, 3), dtype=np.float32)
+    pred_3d_cam[:, 2] = 3000.0
+    pred_3d_cam[J.left_hip.value] = [100.0, 0.0, 3000.0]
+    pred_3d_cam[J.right_hip.value] = [-100.0, 0.0, 3000.0]
+    pred_3d_cam[J.left_shoulder.value] = [180.0, -550.0, 3000.0]  # OpenCV y-down -> PedRec y-up = +550
+
+    out = filter_pseudo_3d(pred_2d, pred_3d_cam, gt_2d, gt_vis, bb_size=200.0, pred_supported=pred_supported)
+    assert out is not None
+    assert np.allclose(out[J.hip_center.value, :3], 0.0)
+    assert out[J.left_shoulder.value, 1] == pytest.approx(550.0)  # y flipped to y-up
+    assert out[J.left_shoulder.value, 4] == 1.0 and out[J.left_shoulder.value, 5] == 1.0
+
+    # Large 2D reprojection mismatch rejects the sample
+    bad_2d = pred_2d + 100.0
+    assert filter_pseudo_3d(bad_2d, pred_3d_cam, gt_2d, gt_vis, bb_size=200.0, pred_supported=pred_supported) is None
+
+    # 2. End-to-end COCO generator + CocoDataset loading
+    coco_dir = tmp_path / "COCO"
+    (coco_dir / "annotations").mkdir(parents=True)
+    (coco_dir / "train2017").mkdir(parents=True)
+    assert cv2.imwrite(str(coco_dir / "train2017" / "000000000001.jpg"), np.full((320, 240, 3), 128, np.uint8))
+    kps = []
+    for j in range(17):
+        kps.extend([120.0 + (j % 3) * 10.0, 80.0 + j * 8.0, 2])
+    coco_json = {
+        "images": [{"id": 1, "file_name": "000000000001.jpg", "width": 240, "height": 320}],
+        "categories": [{"id": 1, "name": "person"}],
+        "annotations": [{"id": 101, "image_id": 1, "category_id": 1, "bbox": [60, 40, 120, 220],
+                         "area": 26400, "iscrowd": 0, "num_keypoints": 17, "keypoints": kps}],
+    }
+    (coco_dir / "annotations" / "person_keypoints_train2017.json").write_text(json.dumps(coco_json))
+    (coco_dir / "annotations" / "train_hoe.json").write_text(json.dumps({}))
+
+    def fake_teacher(img_rgb, bboxes):
+        p2 = np.zeros((len(bboxes), 26, 2), dtype=np.float32)
+        for j in range(17):
+            p2[0, j] = [kps[j * 3], kps[j * 3 + 1]]
+        return p2, pred_3d_cam[None], np.ones(26, dtype=bool), np.ones((1, 26), dtype=np.float32)
+
+    out_pkl = coco_dir / "coco_train_pseudo3d.pkl"
+    meta = generate_coco_pseudo3d(str(coco_dir), fake_teacher, str(out_pkl))
+    assert meta["kept_annotations"] == 1 and out_pkl.is_file()
+
+    cfg = get_coco_dataset_cfg_default()
+    cfg.rotation_factor = 0
+    cfg.half_body_prob = 0.0
+    cfg.flip = False
+    ds = CocoDataset(str(coco_dir), DatasetType.TRAIN, cfg, PedRecNetConfig().model.input_size, None)
+    _, labels = ds[0]
+    assert labels["convention"] == get_convention_index("coco_pseudo3d")
+    assert labels["skeleton_3d"][:, 4].sum() >= 10
+
+
+def test_download_license_gates_and_3dpw_fetch(tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):
+        dd.get_3dpw(str(tmp_path), accept_license=False, keep_archives=False)
+    with pytest.raises(SystemExit):
+        dd.get_mupots(str(tmp_path), accept_license=False, keep_archives=False)
+    with pytest.raises(SystemExit):
+        dd.get_bedlam(str(tmp_path), accept_license=False)
+
+    # Test 3DPW download from local HTTP server
+    www = tmp_path / "www"
+    www.mkdir()
+    with zipfile.ZipFile(www / "sequenceFiles.zip", "w") as z:
+        z.writestr("sequenceFiles/test/s.pkl", b"seq")
+    with zipfile.ZipFile(www / "imageFiles.zip", "w") as z:
+        z.writestr("imageFiles/s/image_00000.jpg", b"img")
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(www))
+    handler.log_message = lambda *a, **k: None
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        monkeypatch.setattr(dd, "PW3D_BASE_URL", f"http://127.0.0.1:{httpd.server_address[1]}")
+        dd.get_3dpw(str(tmp_path / "datasets"), accept_license=True, keep_archives=False)
+    finally:
+        httpd.shutdown()
+    assert (tmp_path / "datasets" / "3DPW" / "sequenceFiles" / "test" / "s.pkl").is_file()
+    assert (tmp_path / "datasets" / "3DPW" / "imageFiles" / "s" / "image_00000.jpg").is_file()
+
+
+def test_check_datasets_reports_new_realworld_sets(tmp_path):
+    paths = get_experiment_paths(str(tmp_path))
+    datasets = tmp_path / "datasets"
+    (datasets / "3DPW" / "sequenceFiles" / "test").mkdir(parents=True)
+    (datasets / "3DPW" / "sequenceFiles" / "test" / "a.pkl").write_bytes(b"x")
+    (datasets / "MuPoTS-3D" / "MultiPersonTestSet" / "TS1").mkdir(parents=True)
+    (datasets / "MuPoTS-3D" / "MultiPersonTestSet" / "TS1" / "annot.mat").write_bytes(b"x")
+    (datasets / "BEDLAM" / "data").mkdir(parents=True)
+    (datasets / "BEDLAM" / "data" / "s.npz").write_bytes(b"x")
+    eval_items = {i.name: i for i in cd.check_evaluation(paths).items}
+    assert eval_items["3DPW outdoor 3D (test)"].status == cd.PARTIAL
+    assert eval_items["3DPW outdoor 3D (test)"].fix == "mise run data:convert:3dpw"
+    assert eval_items["MuPoTS-3D outdoor 3D"].status == cd.PARTIAL
+    assert eval_items["MuPoTS-3D outdoor 3D"].fix == "mise run data:convert:mupots"
+    extra_group, _ = cd.check_extra_3d(str(datasets), str(tmp_path), cd.ImageSampler(os.devnull, samples=10))
+    extra_items = {i.name: i for i in extra_group.items}
+    assert extra_items["BEDLAM"].status == cd.PARTIAL
+    assert extra_items["BEDLAM"].fix == "mise run data:convert:bedlam"
