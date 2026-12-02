@@ -160,6 +160,67 @@ def test_convert_bedlam(tmp_path):
     assert (root / "bedlam_train_pedrec.pkl").is_file() and (root / "bedlam_val_pedrec.pkl").is_file()
 
 
+def test_convert_bedlam_grouped_smpl_format_and_portrait_rotation(tmp_path, monkeypatch):
+    """Tests the official all_npz_12_smpl_training grouped npz + HF mp4 layout, including portrait closeup rotation."""
+    root = tmp_path / "BEDLAM"
+    group = "20221011_1_250_batch01hand_closeup_suburb_a"
+    (root / group / "mp4").mkdir(parents=True)
+    (root / "labels" / "all_npz_12_smpl_training").mkdir(parents=True)
+    # Landscape 640x360 MP4 for a portrait closeup scene (cx < cy -> must rotate 90 deg CW to 360x640)
+    video_path = root / group / "mp4" / "seq_000000.mp4"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (640, 360))
+    for _ in range(12):
+        writer.write(np.full((360, 640, 3), 110, np.uint8))
+    writer.release()
+
+    # 2 people on frame 0 and 2 people on frame 5
+    imgnames = np.array([
+        "seq_000000/seq_000000_0000.png",
+        "seq_000000/seq_000000_0000.png",
+        "seq_000000/seq_000000_0005.png",
+        "seq_000000/seq_000000_0005.png",
+    ])
+    K = np.broadcast_to(np.array([[500.0, 0.0, 180.0], [0.0, 500.0, 320.0], [0.0, 0.0, 1.0]]), (4, 3, 3)).copy()
+    cam_ext = np.broadcast_to(np.eye(4), (4, 4, 4)).copy()
+    cam_ext[:, :3, 3] = [0.0, 0.0, 3.0]
+    np.savez(
+        root / "labels" / "all_npz_12_smpl_training" / f"{group}_6fps.npz",
+        imgname=imgnames,
+        pose_cam=np.zeros((4, 72), dtype=np.float32),
+        shape=np.zeros((4, 11), dtype=np.float32),
+        trans_cam=np.zeros((4, 3), dtype=np.float32),
+        cam_int=K,
+        cam_ext=cam_ext,
+        gender=np.array(["female"] * 4),
+    )
+
+    class _DummyBodyModels:
+        def __init__(self, *a, **k):
+            pass
+
+        def _load(self, gender):
+            return torch.nn.Identity()
+
+    def _fake_smplh(model, v_ids, pose_cam, shape, trans_cam, cam_ext_t, device, chunk=512):
+        n = len(pose_cam)
+        j24 = _standing_smpl24(n, z_m=3.0)
+        out = np.zeros((n, 32, 3), dtype=np.float32)
+        out[:, :22] = j24[:, :22]
+        out[:, 22:] = j24[:, 15:16]  # face/toe/hand/head_top placeholders
+        return out
+
+    monkeypatch.setattr(convert_bedlam, "BodyModels", _DummyBodyModels)
+    monkeypatch.setattr(convert_bedlam, "_smplh_joints_cam", _fake_smplh)
+
+    counts = convert_bedlam.convert(str(root), str(root), frame_stride=1, max_image_size=None, val_every=100,
+                                    workers=1, device="cpu")
+    assert counts["train"] + counts["val"] == 4  # both people on both frames
+    extracted = root / "images" / f"{group}_seq_000000" / "img_00001.jpg"
+    assert extracted.is_file()
+    img = cv2.imread(str(extracted))
+    assert img.shape[:2] == (640, 360)  # rotated 90 deg CW to portrait!
+
+
 def test_coco_pseudo3d_filter_and_dataset_loading(tmp_path):
     # 1. Unit test filter_pseudo_3d
     n_j = 26

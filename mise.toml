@@ -156,7 +156,7 @@ description = "MuPoTS-3D (TS1..TS20) -> PedRec evaluation dataframe (mupots_val_
 run = "python pedrec/tools/datasets/convert_mupots.py"
 
 [tasks."data:convert:bedlam"]
-description = "BEDLAM v1 MP4 + npz annotations -> PedRec training/lifter dataframes (--frame-stride 10 by default)"
+description = "BEDLAM v1 MP4 + all_npz_12_smpl_training labels -> PedRec training/lifter dataframes (--frame-stride 2 on 6fps by default)"
 run = "python pedrec/tools/datasets/convert_bedlam.py"
 
 [tasks."data:coco:pseudo3d"]
