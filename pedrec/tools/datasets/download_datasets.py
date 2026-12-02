@@ -106,10 +106,12 @@ non-commercial research license, ~5.6 GB (20 outdoor multi-person test sequences
     Evaluate with: mise run eval:mupots""",
     "bedlam": """\
 BEDLAM v1 MP4 (Black et al., CVPR 2023; https://huggingface.co/datasets/Intelligent-Systems/BEDLAM),
-non-commercial research license, ~20 GB for MP4 movies + annotations (instead of 2.44 TB PNGs):
+non-commercial research license, ~21.7 GB for all 30 MP4 archives (instead of 2.44 TB PNGs):
     1. Accept the license on https://huggingface.co/datasets/Intelligent-Systems/BEDLAM and log in (`hf auth login`)
-    2. mise run download:datasets:bedlam --accept-license
-    3. mise run data:convert:bedlam   (extracts every 10th frame by default -> ~160k diverse 3D training images)""",
+    2. mise run download:datasets:bedlam --accept-license [--max-groups 5]
+       (fetches */mp4/*_mp4.tar + */ground_truth/*_gt.tar.gz and extracts them)
+    3. Register on https://bedlam.is.tue.mpg.de/ and download all_npz_12_training.zip (SMPL-X labels) into datasets/BEDLAM/labels/
+    4. mise run data:convert:bedlam   (extracts every 10th frame by default -> ~160k diverse 3D training images)""",
     "coco-pseudo3d": """\
 COCO 2017 3D Pseudo Ground Truth (0 GB new images, ~150-250 MB dataframe; filtered against real COCO 2D GT):
     Generates 2D-reprojection-verified 3D labels on COCO train2017 using NLF-L (Sarandi & Pons-Moll, NeurIPS 2024):
@@ -453,20 +455,33 @@ def get_mupots(datasets: str, accept_license: bool, keep_archives: bool):
 
 
 BEDLAM_HF_REPO = "Intelligent-Systems/BEDLAM"
+BEDLAM_DEFAULT_PATTERNS = ["*/mp4/*_mp4.tar", "*/ground_truth/*_gt.tar.gz"]
 
 
-def get_bedlam(datasets: str, accept_license: bool, patterns: Optional[List[str]] = None):
+def get_bedlam(datasets: str, accept_license: bool, patterns: Optional[List[str]] = None,
+               max_groups: Optional[int] = None, keep_archives: bool = False):
     if not accept_license:
         raise SystemExit("BEDLAM is licensed for non-commercial research only. Accept the license on "
                          "https://huggingface.co/datasets/Intelligent-Systems/BEDLAM, run `hf auth login`, and "
                          "pass --accept-license.")
     try:
-        from huggingface_hub import snapshot_download
+        from huggingface_hub import HfApi, snapshot_download
     except ImportError as e:
         raise SystemExit("huggingface_hub is required to download BEDLAM (`mise run setup`).") from e
     root = os.path.abspath(os.path.join(datasets, "BEDLAM"))
-    allow = patterns or ["movies/*.mp4", "movies/**/*.mp4", "data/**/*.npz", "all_npz_12_training/**/*.npz", "*.csv"]
-    log(f"Downloading BEDLAM v1 MP4 + annotations from {BEDLAM_HF_REPO} -> {root} (patterns: {allow})")
+    if patterns:
+        allow = list(patterns)
+    elif max_groups is not None:
+        api = HfApi()
+        groups = sorted(
+            item.path for item in api.list_repo_tree(BEDLAM_HF_REPO, repo_type="dataset")
+            if getattr(item, "tree_id", None) is not None or not os.path.splitext(item.path)[1]
+        )[:max_groups]
+        allow = [p for g in groups for p in (f"{g}/mp4/*_mp4.tar", f"{g}/ground_truth/*_gt.tar.gz")]
+    else:
+        allow = list(BEDLAM_DEFAULT_PATTERNS)
+    log(f"Downloading BEDLAM v1 MP4 + ground truth archives from {BEDLAM_HF_REPO} -> {root} "
+        f"({len(allow)} pattern(s): {allow[:4]}{' ...' if len(allow) > 4 else ''})")
     try:
         snapshot_download(
             repo_id=BEDLAM_HF_REPO,
@@ -480,7 +495,16 @@ def get_bedlam(datasets: str, accept_license: bool, patterns: Optional[List[str]
             f"Make sure you accepted the license on https://huggingface.co/datasets/{BEDLAM_HF_REPO} "
             "and authenticated via `hf auth login` or HF_TOKEN."
         ) from e
-    log("done, convert with: mise run data:convert:bedlam")
+    # Extract downloaded *_mp4.tar and *_gt.tar.gz archives in place
+    extracted = 0
+    for dirpath, _, filenames in os.walk(root):
+        for fname in sorted(filenames):
+            if fname.endswith(("_mp4.tar", "_gt.tar.gz")):
+                archive = os.path.join(dirpath, fname)
+                extract(archive, dirpath, keep_archive=keep_archives)
+                extracted += 1
+    log(f"BEDLAM done ({extracted} archive(s) extracted). For SMPL-X 3D labels (all_npz_12_training.zip), see "
+        "`mise run download:datasets:info bedlam`, then convert with: mise run data:convert:bedlam")
 
 
 def main(argv=None):
@@ -521,10 +545,12 @@ def main(argv=None):
     p.add_argument("--accept-license", action="store_true")
     p = sub.add_parser("mupots", help="MuPoTS-3D outdoor multi-person 3D pose benchmark (~5.6 GB)")
     p.add_argument("--accept-license", action="store_true")
-    p = sub.add_parser("bedlam", help="BEDLAM v1 MP4 movies + annotations via Hugging Face (~20 GB)")
+    p = sub.add_parser("bedlam", help="BEDLAM v1 MP4 movies + ground truth archives via Hugging Face (~21.7 GB)")
     p.add_argument("--accept-license", action="store_true")
+    p.add_argument("--max-groups", type=int, default=None,
+                   help="Optional limit on the number of BEDLAM scene groups (out of 30) to download.")
     p.add_argument("--patterns", nargs="*", default=None,
-                   help="Optional Hugging Face allow_patterns override (default: MP4 movies + npz annotations).")
+                   help="Optional Hugging Face allow_patterns override (default: */mp4/*_mp4.tar + */ground_truth/*_gt.tar.gz).")
     args = parser.parse_args(argv)
 
     datasets = args.datasets_dir or os.path.join(get_data_root(), "datasets")
@@ -550,7 +576,7 @@ def main(argv=None):
     elif args.command == "mupots":
         get_mupots(datasets, args.accept_license, args.keep_archives)
     elif args.command == "bedlam":
-        get_bedlam(datasets, args.accept_license, args.patterns)
+        get_bedlam(datasets, args.accept_license, args.patterns, args.max_groups, args.keep_archives)
 
 
 if __name__ == "__main__":

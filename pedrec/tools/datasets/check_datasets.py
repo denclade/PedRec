@@ -321,10 +321,12 @@ def check_extra_3d(datasets: str, data_root: str, sampler: ImageSampler) -> Tupl
             raw_detail = f"{raw}/1408 sequences, {videos} videos"
             get = "mise run download:datasets:aistpp --accept-terms --views c01 c05 c09 (or --annotations-only)"
         elif extra.name == "bedlam":
-            raw = len(glob.glob(os.path.join(root, "**", "*.npz"), recursive=True))
+            npzs = len(glob.glob(os.path.join(root, "**", "*.npz"), recursive=True))
             videos = len(glob.glob(os.path.join(root, "**", "*.mp4"), recursive=True))
-            raw_detail = f"{raw} annotation files, {videos} videos"
-            get = "mise run download:datasets:bedlam --accept-license (~20 GB MP4 via Hugging Face)"
+            tars = len(glob.glob(os.path.join(root, "**", "*_mp4.tar"), recursive=True))
+            raw = npzs or videos or tars
+            raw_detail = f"{npzs} npz labels, {videos} mp4 videos" + (f", {tars} tar archives" if tars else "")
+            get = "mise run download:datasets:bedlam --accept-license (~21.7 GB MP4 via Hugging Face)"
         else:  # amass
             subsets = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))) \
                 if os.path.isdir(root) else []

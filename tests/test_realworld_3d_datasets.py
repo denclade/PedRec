@@ -235,6 +235,7 @@ def test_download_license_gates_and_3dpw_fetch(tmp_path, monkeypatch):
         dd.get_mupots(str(tmp_path), accept_license=False, keep_archives=False)
     with pytest.raises(SystemExit):
         dd.get_bedlam(str(tmp_path), accept_license=False)
+    assert dd.BEDLAM_DEFAULT_PATTERNS == ["*/mp4/*_mp4.tar", "*/ground_truth/*_gt.tar.gz"]
 
     # Test 3DPW and MuPoTS-3D downloads from local HTTP server
     www = tmp_path / "www"
