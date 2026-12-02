@@ -23,9 +23,9 @@ published v1.
 | Part | v1 (`main`) | v2 |
 | --- | --- | --- |
 | Detector | YoloV4 608 x 320 + NMS (33.8 GMACs) | RT-DETRv2 R18, NMS free, aspect preserving 640 x 352 for 16:9 (~28 GMACs) |
-| PedRecNet backbone | ResNet-50 + three deconvolutions (6.28 GMACs / crop) | HGNetV2-B3 + FPN style neck (2.45 GMACs / crop), same 64 x 48 heatmaps |
-| Orientation | regression of theta / phi | biternion (cos, sin) with normalized chord-distance loss |
-| Joint confidence | FC head | heatmap statistics + local neck features + cross-joint context + BCE with logits |
+| PedRecNet backbone & pose | ResNet-50 + three deconvolutions (6.28 GMACs / crop), 64 x 48 heatmaps | HGNetV2-B3 + stride-8 FPN neck + SimCC-2D (384 x 512) / SimCC-3D (256³) 1D classifier heads + GAU + CLIFF bbox perspective FiLM + bone/symmetry loss (2.42 GMACs / crop, 13.9M params) |
+| Orientation | regression of theta / phi | biternion (cos, sin) with normalized chord-distance loss + CLIFF bbox perspective + stride-4 head RoI |
+| Joint confidence | FC head | 5-axis 1D SimCC logit statistics + local neck features + cross-joint context + BCE with logits |
 | Coordinates | original affine transform | UDP (unbiased data processing) |
 | Multi task loss | learned sigmas | Kendall log variances, clamped |
 | Training augmentation | flip, scale, rotation | + half body, color jitter, random erasing; optional dataset balancing |

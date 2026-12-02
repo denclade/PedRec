@@ -136,6 +136,23 @@ def main(argv=None):
     print(f"\nDevice: {device_name} | torch {torch.__version__} | size {args.size} | half={args.half} "
           f"channels_last={args.channels_last} compile={args.compile}")
 
+    # ------------------------------------------------------------------ model complexity (PedRecNet)
+    try:
+        from torch.utils.flop_counter import FlopCounterMode
+        pose_mod = pipeline.pose_estimator.run.module
+        if hasattr(pose_mod, "_orig_mod"):
+            pose_mod = pose_mod._orig_mod
+        dummy_x = torch.zeros(1, 3, PedRecNetConfig().model.input_size.height,
+                              PedRecNetConfig().model.input_size.width, device=device)
+        dummy_bb = torch.zeros(1, 3, device=device)
+        with torch.inference_mode(), FlopCounterMode(display=False) as fc:
+            pose_mod(dummy_x, dummy_bb)
+        gmacs = fc.get_total_flops() / 2e9
+        params_m = sum(p.numel() for p in pose_mod.parameters()) / 1e6
+        print(f"PedRecNet: {params_m:.2f}M params | {gmacs:.2f} GMACs ({gmacs * 2:.2f} GFLOPs) per crop")
+    except Exception as e:
+        logger.debug("FLOP counting skipped: %s", e)
+
     # ------------------------------------------------------------------ isolated networks
     img = next(synthetic_frames(args.img_size, args.persons, 1))
     bbs = synthetic_bbs(args.img_size, args.persons)

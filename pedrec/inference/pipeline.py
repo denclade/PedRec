@@ -139,11 +139,11 @@ class _Runner:
         self.channels_last = runtime.channels_last
         self.autocast = runtime.half and device.type == "cuda"
 
-    def __call__(self, inputs: torch.Tensor):
+    def __call__(self, inputs: torch.Tensor, *extra_args):
         if self.channels_last and inputs.dim() == 4:
             inputs = inputs.contiguous(memory_format=torch.channels_last)
         with torch.autocast(device_type=self.device.type, dtype=torch.float16, enabled=self.autocast):
-            return self.module(inputs)
+            return self.module(inputs, *extra_args)
 
 
 class PedRecPoseEstimator:
@@ -171,7 +171,10 @@ class PedRecPoseEstimator:
         _, trans_invs = gpu_ops.get_crop_transforms(bbs, self.input_size)
         trans_invs = torch.from_numpy(trans_invs).to(self.device)
         crops = gpu_ops.crop_affine(frame, trans_invs, self.input_size)
-        outputs = self.run(crops)
+        bbox_info = torch.from_numpy(
+            gpu_ops.get_bbox_infos(bbs, self.input_size, frame.shape[3], frame.shape[2])
+        ).to(self.device)
+        outputs = self.run(crops, bbox_info)
         pose_2d = outputs[0].float()
         pose_3d = outputs[1].float()
         orientation = outputs[2].float()

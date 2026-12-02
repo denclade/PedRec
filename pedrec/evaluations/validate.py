@@ -27,6 +27,7 @@ from pedrec.models.validation.pose_2d_validation_conf_results import Pose2DValid
 from pedrec.models.validation.pose_2d_validation_pck_results import Pose2DValidationPCKResults
 from pedrec.models.validation.pose_3d_validation_results import Pose3DValidationResults
 from pedrec.models.validation.validation_results import ValidationResults
+from pedrec.utils.augmentation_helper import bbox_info_from_labels
 from pedrec.utils.print_helper import get_heading
 from pedrec.utils.torch_utils.torch_helper import move_to_device
 
@@ -40,7 +41,8 @@ def get_pedrec_preds(outputs: torch.Tensor):
 
 
 def get_outputs_loss_pedrec(net: nn.Module, model_input: torch.Tensor, labels: torch.Tensor):
-    outputs = net(model_input)
+    bbox_info = bbox_info_from_labels(labels, device=model_input.device)
+    outputs = net(model_input, bbox_info) if bbox_info is not None else net(model_input)
     loss = 0  # just dummy loss, because MTL net is not available
     return outputs, loss
 

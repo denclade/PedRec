@@ -13,6 +13,7 @@ from torch.utils.data import DataLoader, Subset
 from tqdm.auto import tqdm
 
 from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINT as J
+from pedrec.utils.augmentation_helper import bbox_info_from_labels
 
 ROOT, LEFT, RIGHT = J.hip_center.value, J.left_hip.value, J.right_hip.value
 
@@ -104,7 +105,9 @@ def collect_samples(model, dataset, indices: Sequence[int], device, input_size, 
     frames, examples, offset = [], [], 0
     with torch.inference_mode():
         for images, labels in tqdm(loader, desc="Canonical pelvis", leave=False):
-            outputs = model(images.to(device, non_blocking=True))
+            bbox_info = bbox_info_from_labels(labels, device=device)
+            outputs = model(images.to(device, non_blocking=True), bbox_info) if bbox_info is not None \
+                else model(images.to(device, non_blocking=True))
             p2, p3, ori = [o.detach().float().cpu().numpy() for o in outputs[:3]]
             gt = labels["skeleton_3d"].numpy()
             measured = measure_batch(p2, p3, gt, input_size, range_mm, ori, labels["orientation"].numpy())

@@ -1,12 +1,10 @@
 """
-Backbone and neck of PedRecNet v2.
+Backbone and neck of PedRecNet v2 (SimCC-3D).
 
 The backbone is PP-HGNetV2-B3 (timm ``hgnetv2_b3``, ImageNet SSLD weights): a convolution / BN / ReLU network designed
-for GPU latency (used by RT-DETR / D-FINE). Its stride 4, 8, 16 and 32 features are fused top down (FPN style) into
-stride 4 features, from which the heatmap heads predict 64 x 48 heatmaps for a 256 x 192 crop, as before.
-
-Compared to the ResNet-50 + three 256 channel transposed convolutions of v1 the network needs about a third of the
-multiply-accumulates and has a third of the parameters.
+for GPU latency (used by RT-DETR / D-FINE). Its stride 8, 16 and 32 features are fused top down (FPN style) into
+stride 8 features (32 x 24 for a 256 x 192 crop), from which the SimCC-2D and SimCC-3D heads build per-joint tokens
+and 1D coordinate classifiers. Stride 4 features (64 x 48) are passed directly to the head orientation RoI sampler.
 """
 from typing import List
 
@@ -51,27 +49,24 @@ class PedRecBackbone(nn.Module):
 
 
 class PedRecNeck(nn.Module):
-    """Top down fusion of the stride 32 / 16 / 8 features, then refinement at stride 4 with the stride 4 features."""
+    """Top down fusion of the stride 32 / 16 / 8 features into stride 8 (32 x 24 for 256 x 192 crops)."""
 
-    def __init__(self, in_channels: List[int], neck_channels: int, head_channels: int):
+    def __init__(self, in_channels: List[int], neck_channels: int):
         super().__init__()
-        c4, c8, c16, c32 = in_channels
+        _, c8, c16, c32 = in_channels
         self.lateral_32 = conv_bn_relu(c32, neck_channels)
         self.lateral_16 = conv_bn_relu(c16, neck_channels)
         self.lateral_8 = conv_bn_relu(c8, neck_channels)
         self.fuse_8 = conv_bn_relu(neck_channels, neck_channels, 3)
-        self.lateral_4 = conv_bn_relu(c4, neck_channels)
-        self.fuse_4 = conv_bn_relu(neck_channels, head_channels, 3)
 
     @staticmethod
     def _up(x, like):
         return F.interpolate(x, size=like.shape[-2:], mode="bilinear", align_corners=False)
 
     def forward(self, features: List[torch.Tensor]) -> torch.Tensor:
-        f4, f8, f16, f32 = features
+        _, f8, f16, f32 = features
         p16 = self.lateral_16(f16) + self._up(self.lateral_32(f32), f16)
-        p8 = self.fuse_8(self.lateral_8(f8) + self._up(p16, f8))
-        return self.fuse_4(self.lateral_4(f4) + self._up(p8, f4))
+        return self.fuse_8(self.lateral_8(f8) + self._up(p16, f8))
 
     def init_weights(self):
         init_conv_bn(self)

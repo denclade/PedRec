@@ -26,7 +26,7 @@ from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINTS
 from pedrec.networks.net_pedrec.pedrec_net_factory import load_pedrec_net
 from pedrec.training.experiments.experiment_path_helper import get_experiment_paths
 from pedrec.training.train_pedrec import IMAGENET_TRANSFORM
-from pedrec.utils.augmentation_helper import get_affine_transform
+from pedrec.utils.augmentation_helper import get_affine_transform, compute_bbox_info
 from pedrec.utils.bb_helper import bbs_to_centers_scales
 from pedrec.utils.log_helper import configure_logger
 from pedrec.utils.pandas_helper import read_pedrec_df
@@ -78,7 +78,8 @@ class SequenceImages(Dataset):
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         trans = get_affine_transform(self.centers[index], self.scales[index], 0, self.input_size)
         crop = cv2.warpAffine(image, trans, (self.input_size.width, self.input_size.height), flags=cv2.INTER_LINEAR)
-        return IMAGENET_TRANSFORM(crop), self.rows[index], self.centers[index], self.scales[index]
+        img_size = np.array([image.shape[1], image.shape[0]], dtype=np.float32)
+        return IMAGENET_TRANSFORM(crop), self.rows[index], self.centers[index], self.scales[index], img_size
 
 
 @torch.inference_mode()
@@ -99,8 +100,9 @@ def write_predictions(spec, model, device, weights_hash, batch_size=64, num_work
     offset = 0
     loader = DataLoader(dataset, batch_size=batch_size, num_workers=num_workers, shuffle=False,
                         pin_memory=device.type == "cuda")
-    for images, rows, centers, scales in tqdm(loader, desc=f"{spec.title} {spec.split}"):
-        outputs = model(images.to(device, non_blocking=True))
+    for images, rows, centers, scales, img_sizes in tqdm(loader, desc=f"{spec.title} {spec.split}"):
+        bbox_info = compute_bbox_info(centers.to(device), scales.to(device), img_sizes.to(device))
+        outputs = model(images.to(device, non_blocking=True), bbox_info)
         p2, p3, orientation = [o.float().cpu().numpy() for o in outputs[:3]]
         rows = rows.numpy()
         p2 = get_total_coords(p2, size, centers.numpy(), scales.numpy(), np.zeros(len(rows)))

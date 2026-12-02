@@ -12,7 +12,7 @@ from pedrec.inference import gpu_ops
 from pedrec.inference.pipeline import PedRecPoseEstimator, RuntimeConfig, SKELETON_3D_RANGE
 from pedrec.models.data_structures import ImageSize
 from pedrec.networks.net_pedrec.pedrec_net import PedRecNet
-from pedrec.utils.augmentation_helper import get_affine_transforms, get_normalization_size
+from pedrec.utils.augmentation_helper import get_affine_transforms, get_normalization_size, compute_bbox_info
 from pedrec.utils.bb_helper import bb_to_center_scale
 
 IMAGENET = transforms.Compose([transforms.ToTensor(),
@@ -66,8 +66,13 @@ def _reference_poses(net, img, bbs, input_size):
     skeletons, skeletons_3d, orientations = [], [], []
     for bb in bbs:
         crop, trans_inv = _cv2_crop(img, bb, input_size)
+        center, scale = bb_to_center_scale(bb, input_size)
+        bbox_info = torch.as_tensor(
+            compute_bbox_info(center, scale, np.array([img.shape[1], img.shape[0]], dtype=np.float32)),
+            dtype=torch.float32,
+        )[None]
         with torch.no_grad():
-            outputs = net(crop[None])
+            outputs = net(crop[None], bbox_info)
         pose_2d = outputs[0][0].numpy()
         xy = pose_2d[:, :2] * get_normalization_size(input_size)
         xy = np.concatenate((xy, np.ones((xy.shape[0], 1))), axis=1) @ trans_inv.T

@@ -217,8 +217,8 @@ def test_split_no_wd_params_and_optimizer_weight_decay(tmp_path, monkeypatch):
     all_ids = {id(p) for p in net.parameters() if p.requires_grad}
     assert wd_ids.isdisjoint(no_wd_ids)
     assert wd_ids | no_wd_ids == all_ids
-    assert id(net.head_pose_2d.heatmap.weight) in wd_ids
-    assert id(net.head_pose_2d.heatmap.bias) in no_wd_ids
+    assert id(net.head_pose_2d.fc_x.weight) in wd_ids
+    assert id(net.head_pose_2d.fc_x.bias) in no_wd_ids
     for module in net.modules():
         if isinstance(module, (torch.nn.BatchNorm2d, torch.nn.LayerNorm)):
             for p in module.parameters(recurse=False):
@@ -241,8 +241,8 @@ def test_split_no_wd_params_and_optimizer_weight_decay(tmp_path, monkeypatch):
                              epochs_round_1=1, epochs_round_2=1)
     params, round_1_lrs = captured[0]
     wd_by_param = {id(p): g["weight_decay"] for g in params for p in g["params"]}
-    assert wd_by_param[id(net.head_pose_2d.heatmap.weight)] == pytest.approx(1e-2)
-    assert wd_by_param[id(net.head_pose_2d.heatmap.bias)] == 0
+    assert wd_by_param[id(net.head_pose_2d.fc_x.weight)] == pytest.approx(1e-2)
+    assert wd_by_param[id(net.head_pose_2d.fc_x.bias)] == 0
     assert wd_by_param[id(loss_head.log_vars)] == 0
     assert round_1_lrs[0] == 0.0 and round_1_lrs[1] == 0.0
     for module in net.modules():

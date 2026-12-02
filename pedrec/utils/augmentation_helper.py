@@ -57,3 +57,61 @@ def affine_transform_pts(pts, t):
     # new_pt = np.array([pt[0], pt[1], 1.]).T
     new_pts = np.dot(t, new_pts.T).T
     return new_pts
+
+
+def compute_bbox_info(center, scale, img_size):
+    """
+    CLIFF-style camera perspective features from the person crop location and size in the full image:
+
+        [(cx - (W - 1) / 2) / f,  (cy - (H - 1) / 2) / f,  b / f],
+        f = sqrt(W^2 + H^2),  b = max(scale_w, scale_h)
+
+    Works on numpy arrays or PyTorch tensors of shape (..., 2). Requires no camera intrinsics and transforms cleanly
+    under horizontal flips (cx -> W - 1 - cx negates the first component).
+    """
+    import torch
+    if torch.is_tensor(center):
+        center = center.float()
+        scale = scale.float() if torch.is_tensor(scale) else torch.as_tensor(scale, dtype=torch.float32,
+                                                                              device=center.device)
+        img_size = img_size.float() if torch.is_tensor(img_size) else torch.as_tensor(img_size, dtype=torch.float32,
+                                                                                      device=center.device)
+        w, h = img_size[..., 0], img_size[..., 1]
+        focal = torch.sqrt(w * w + h * h).clamp_min(1.0)
+        b = torch.maximum(scale[..., 0], scale[..., 1])
+        cx = (center[..., 0] - 0.5 * (w - 1.0)) / focal
+        cy = (center[..., 1] - 0.5 * (h - 1.0)) / focal
+        return torch.stack((cx, cy, b / focal), dim=-1)
+
+    center = np.asarray(center, dtype=np.float32)
+    scale = np.asarray(scale, dtype=np.float32)
+    img_size = np.asarray(img_size, dtype=np.float32)
+    w, h = img_size[..., 0], img_size[..., 1]
+    focal = np.maximum(np.sqrt(w * w + h * h), 1.0)
+    b = np.maximum(scale[..., 0], scale[..., 1])
+    cx = (center[..., 0] - 0.5 * (w - 1.0)) / focal
+    cy = (center[..., 1] - 0.5 * (h - 1.0)) / focal
+    return np.stack((cx, cy, b / focal), axis=-1).astype(np.float32)
+
+
+def bbox_info_from_labels(labels: dict, device=None):
+    """Builds Bx3 CLIFF bbox_info tensor from a dataset/DataLoader target dict, or None if fields are absent."""
+    import torch
+    if not isinstance(labels, dict):
+        return None
+    if not all(k in labels for k in ("center", "scale", "img_size")):
+        return None
+    center = labels["center"]
+    scale = labels["scale"]
+    img_size = labels["img_size"]
+    if not torch.is_tensor(center):
+        center = torch.as_tensor(center, dtype=torch.float32)
+        scale = torch.as_tensor(scale, dtype=torch.float32)
+        img_size = torch.as_tensor(img_size, dtype=torch.float32)
+    if center.ndim == 1:
+        center, scale, img_size = center.unsqueeze(0), scale.unsqueeze(0), img_size.unsqueeze(0)
+    if device is not None:
+        center = center.to(device)
+        scale = scale.to(device)
+        img_size = img_size.to(device)
+    return compute_bbox_info(center, scale, img_size)

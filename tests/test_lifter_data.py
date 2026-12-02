@@ -24,7 +24,7 @@ from tests.test_lifter import GT, RESULTS
 
 
 class _Pose(torch.nn.Module):
-    def forward(self, images):
+    def forward(self, images, bbox_info=None):
         p2 = torch.full((len(images), 26, 3), 0.5, device=images.device)
         p3 = torch.full((len(images), 26, 4), 0.5, device=images.device)
         p2[..., 2] = 1

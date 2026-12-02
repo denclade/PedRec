@@ -20,6 +20,7 @@ from pedrec.networks.net_pedrec.pedrec_net import PedRecNet
 from pedrec.networks.net_pedrec.pedrec_net_mtl_wrapper import PedRecNetMTLWrapper
 from pedrec.configs import default_paths
 from pedrec.training.experiments.experiment_path_helper import get_experiment_paths
+from pedrec.utils.augmentation_helper import bbox_info_from_labels
 from pedrec.utils.torch_utils.torch_helper import get_device
 
 h36m_actions = [
@@ -67,8 +68,9 @@ def validate_h36m(net, val_loaders, device, skeleton_3d_range: int):
                 # count += 1
                 inputs, labels = val_data
                 inputs = inputs.to(device)
+                bbox_info = bbox_info_from_labels(labels, device=device)
 
-                outputs = net(inputs)
+                outputs = net(inputs, bbox_info) if bbox_info is not None else net(inputs)
 
                 # results_single = get_msjpe(torch.unsqueeze(inputs[:, -1, :, :], dim=1), labels)
                 results = get_msjpe(outputs[1], labels["skeleton_3d"].to(device))

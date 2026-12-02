@@ -29,6 +29,7 @@ import torchvision.transforms as transforms
 from pedrec.configs.pedrec_net_config import PedRecNetConfig
 from pedrec.training.experiments.experiment_train_helper import init_experiment, \
     get_outputs_loss_mtl
+from pedrec.utils.augmentation_helper import bbox_info_from_labels
 from pedrec.utils.torch_utils.torch_helper import get_device, move_to_device
 import pandas as pd
 import numpy as np
@@ -147,7 +148,8 @@ def main(output_path: str, dataset_cfg: PedRecDatasetConfig, pedrec_dataset_dir,
             images, labels = test_data
             images = images.to(device)
             labels = move_to_device(labels, device)
-            outputs = net(images)
+            bbox_info = bbox_info_from_labels(labels, device=device)
+            outputs = net(images, bbox_info) if bbox_info is not None else net(images)
             preds = get_preds_mtl(outputs)
 
             idxs = labels["idx"].cpu().detach().numpy()

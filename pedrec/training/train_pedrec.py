@@ -114,7 +114,8 @@ def build_net(stage: PedRecTrainingStage, description: ExperimentDescription, de
                                   use_conf_loss=stage.use_conf_loss,
                                   use_convention_adapter=stage.use_convention_adapter
                                   if use_convention_adapter is None else use_convention_adapter,
-                                  convention_adapter_reg=stage.convention_adapter_reg)
+                                  convention_adapter_reg=stage.convention_adapter_reg,
+                                  simcc_sigma=description.net_cfg.model.simcc_sigma)
     net = PedRecNetMTLWrapper(net, loss_head)
     description.initialization_notes += (f". Joint convention adapter: "
                                          f"{'on' if loss_head.convention_adapter is not None else 'off'}")

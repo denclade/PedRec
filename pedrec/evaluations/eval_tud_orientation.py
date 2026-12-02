@@ -22,7 +22,7 @@ from pedrec.configs import default_paths
 from pedrec.configs.app_config import AppConfig
 from pedrec.configs.pedrec_net_config import PedRecNetConfig
 from pedrec.networks.net_pedrec.pedrec_net import PedRecNet
-from pedrec.utils.augmentation_helper import get_affine_transforms
+from pedrec.utils.augmentation_helper import get_affine_transforms, compute_bbox_info
 from pedrec.utils.bb_helper import get_center_bb_from_coord_bb, \
     bb_to_center_scale
 from pedrec.training.experiments.experiment_path_helper import get_experiment_paths
@@ -151,10 +151,12 @@ def main(argv=None):
             flags=cv2.INTER_LINEAR)
 
         model_input = pose_transform(model_input).unsqueeze(0).to(device)
-        trans_invs = torch.tensor(trans_inv, dtype=torch.float32).unsqueeze(0).to(device)
-        img_size = torch.tensor([[img.shape[1], img.shape[0]]], dtype=torch.float32).to(device)
+        bbox_info = torch.as_tensor(
+            compute_bbox_info(center, scale, np.array([img.shape[1], img.shape[0]], dtype=np.float32)),
+            dtype=torch.float32, device=device,
+        ).unsqueeze(0)
 
-        output = net(model_input)
+        output = net(model_input, bbox_info)
         orientation_pred = output[2].cpu().detach().numpy()
         orientation_pred[:, :, 0] *= math.pi
         orientation_pred[:, :, 1] *= 2 * math.pi

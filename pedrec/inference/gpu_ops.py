@@ -16,7 +16,7 @@ import torch
 import torch.nn.functional as F
 
 from pedrec.models.data_structures import ImageSize
-from pedrec.utils.augmentation_helper import get_affine_transforms
+from pedrec.utils.augmentation_helper import get_affine_transforms, compute_bbox_info
 from pedrec.utils.bb_helper import bb_to_center_scale
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
@@ -93,6 +93,17 @@ def get_crop_transforms(bbs: Sequence[np.ndarray], input_size: ImageSize) -> Tup
         trans.append(t)
         trans_invs.append(t_inv)
     return np.asarray(trans, dtype=np.float32), np.asarray(trans_invs, dtype=np.float32)
+
+
+def get_bbox_infos(bbs: Sequence[np.ndarray], input_size: ImageSize, img_width: int, img_height: int) -> np.ndarray:
+    """CLIFF bbox_info (Bx3 float32) for person bbs in a frame of size (img_width, img_height)."""
+    centers, scales = [], []
+    for bb in bbs:
+        center, scale = bb_to_center_scale(bb, input_size)
+        centers.append(center)
+        scales.append(scale)
+    img_size = np.array([img_width, img_height], dtype=np.float32)
+    return compute_bbox_info(np.asarray(centers, dtype=np.float32), np.asarray(scales, dtype=np.float32), img_size)
 
 
 def transform_coords_2d(coords: torch.Tensor, trans_invs: torch.Tensor) -> torch.Tensor:

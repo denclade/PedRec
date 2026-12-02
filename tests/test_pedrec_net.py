@@ -11,10 +11,10 @@ from pedrec.models.data_structures import ImageSize
 from pedrec.networks.net_pedrec.pedrec_net import PedRecNet, PedRecNetLossHead
 from pedrec.networks.net_pedrec.pedrec_net_factory import load_pedrec_net
 from pedrec.networks.net_pedrec.pedrec_net_mtl_wrapper import PedRecNetMTLWrapper
-from pedrec.networks.net_pedrec.pedrec_pose_conf_head_heatmap import heatmap_statistics
+from pedrec.networks.net_pedrec.pedrec_pose_conf_head_heatmap import simcc_1d_statistics
 from pedrec.training.experiments.experiment_initializer import initialize_weights_with_same_name_and_shape
-from pedrec.utils.augmentation_helper import get_affine_transforms, get_normalization_size
-from pedrec.utils.torch_utils.loss_functions import BiternionLoss
+from pedrec.utils.augmentation_helper import get_affine_transforms, get_normalization_size, compute_bbox_info
+from pedrec.utils.torch_utils.loss_functions import BiternionLoss, Pose2DSimCCLoss, Pose3DSimCCLoss, simcc_1d_kl_loss
 
 
 def _targets(batch=2, joints=26, seed=0):
@@ -35,19 +35,30 @@ def net():
 
 
 def test_outputs_and_loss(net):
-    outputs = net(torch.randn(2, 3, 256, 192))
+    bbox_info = torch.tensor([[0.1, -0.05, 0.4], [-0.2, 0.1, 0.3]])
+    outputs = net(torch.randn(2, 3, 256, 192), bbox_info)
     assert len(outputs) == 8
     assert outputs[0].shape == (2, 26, 3) and outputs[1].shape == (2, 26, 4) and outputs[2].shape == (2, 2, 2)
+    assert isinstance(outputs[3], tuple) and len(outputs[3]) == 2
+    assert outputs[3][0].shape == (2, 26, 384) and outputs[3][1].shape == (2, 26, 512)
+    assert isinstance(outputs[4], tuple) and len(outputs[4]) == 3
+    assert all(t.shape == (2, 26, 256) for t in outputs[4])
     assert outputs[5].shape == (2, 2, 2) and outputs[6].shape == (2, 2, 2) and outputs[7].shape == (2, 26)
-    assert float(outputs[2].min()) >= 0 and float(outputs[2].max()) <= 1
+    assert float(outputs[2].detach().min()) >= 0 and float(outputs[2].detach().max()) <= 1
     loss_head = PedRecNetLossHead(torch.device("cpu"))
     wrapper = PedRecNetMTLWrapper(net, loss_head)
-    _, loss = wrapper(torch.randn(2, 3, 256, 192), _targets())
+    targets = _targets()
+    targets["center"] = torch.tensor([[400.0, 300.0], [800.0, 500.0]])
+    targets["scale"] = torch.tensor([[150.0, 200.0], [200.0, 260.0]])
+    targets["img_size"] = torch.tensor([[1920.0, 1080.0], [1920.0, 1080.0]])
+    _, loss = wrapper(torch.randn(2, 3, 256, 192), targets)
     assert torch.isfinite(loss)
     loss.backward()
     assert loss_head.log_vars.grad is not None
     assert net.head_conf.mlp[0].weight.grad is not None
     assert net.head_orientation.body_orientation.vectors.weight.grad is not None
+    assert net.head_orientation.head_roi_proj[0].weight.grad is not None
+    assert net.head_pose_3d.encoder.bbox_film[2].weight.grad is not None
 
 
 def test_kendall_weighting_formula():
@@ -56,7 +67,7 @@ def test_kendall_weighting_formula():
     with torch.no_grad():
         head.log_vars.copy_(torch.tensor(s))
     losses = [torch.tensor(1.0), torch.tensor(2.0), torch.tensor(0.5), torch.tensor(0.3)]
-    head.task_losses = lambda outputs, targets: losses
+    head.task_losses = lambda outputs, targets, canonical_outputs=None: losses
     expected = sum((1.0 if i == 3 else 0.5) * math.exp(-s[i]) * losses[i].item() + 0.5 * s[i] for i in range(4))
     assert abs(head(None, None).item() - expected) < 1e-5
 
@@ -67,7 +78,7 @@ def test_weighting_bounds_cover_small_pose_losses():
                              use_conf_loss=False)
     with torch.no_grad():
         head.log_vars.copy_(torch.tensor([math.log(0.005), 0.0, 0.0, 0.0]))
-    head.task_losses = lambda outputs, targets: [torch.tensor(0.005), None, None, None]
+    head.task_losses = lambda outputs, targets, canonical_outputs=None: [torch.tensor(0.005), None, None, None]
     expected = 0.5 * 1.0 + 0.5 * math.log(0.005)
     assert abs(head(None, None).item() - expected) < 1e-5
     head.reset_log_vars()
@@ -77,7 +88,7 @@ def test_weighting_bounds_cover_small_pose_losses():
 def test_weighting_skips_missing_and_disabled_tasks():
     head = PedRecNetLossHead(torch.device("cpu"), use_p3d_loss=False)
     losses = [torch.tensor(1.0), None, torch.tensor(float("nan")), torch.tensor(0.3)]
-    head.task_losses = lambda outputs, targets: losses
+    head.task_losses = lambda outputs, targets, canonical_outputs=None: losses
     assert abs(head(None, None).item() - (0.5 * 1.0 + 0.3)) < 1e-6
 
 
@@ -110,16 +121,16 @@ def test_biternion_loss_is_continuous_at_wrap_around():
     assert 1.9 < err_20 / err_10 < 2.1
 
 
-def test_heatmap_statistics():
-    peaked = torch.full((1, 1, 64, 48), -20.0)
-    peaked[0, 0, 30, 20] = 20.0
-    flat = torch.zeros(1, 1, 64, 48)
-    stats = heatmap_statistics(torch.cat([peaked, flat], dim=1))
-    assert stats.shape == (1, 2, 7)
+def test_simcc_1d_statistics():
+    peaked = torch.full((1, 1, 384), -20.0)
+    peaked[0, 0, 192] = 20.0
+    flat = torch.zeros(1, 1, 384)
+    stats = simcc_1d_statistics(torch.cat([peaked, flat], dim=1))
+    assert stats.shape == (1, 2, 6)
     assert stats[0, 0, 0] > 0.99 and stats[0, 0, 1] < 0.01 and stats[0, 0, 2] < 0.01  # peak, entropy, spread
-    assert stats[0, 1, 0] < 0.01 and stats[0, 1, 1] > 0.99 and stats[0, 1, 2] > 0.3
-    assert abs(float(stats[0, 0, 3]) - 20.0 / 47.0) < 1e-3 and abs(float(stats[0, 0, 4]) - 30.0 / 63.0) < 1e-3
-    assert stats[0, 0, 5] > 0.9 and abs(float(stats[0, 1, 5])) < 1e-5  # max logit contrast
+    assert stats[0, 1, 0] < 0.01 and stats[0, 1, 1] > 0.99 and stats[0, 1, 2] > 0.25
+    assert abs(float(stats[0, 0, 3]) - 192.0 / 383.0) < 1e-3
+    assert stats[0, 0, 4] > 0.9 and abs(float(stats[0, 1, 4])) < 1e-5  # max logit contrast
 
 
 def test_pose_3d_head_enforces_canonical_pelvis_consistency(net):
@@ -138,49 +149,100 @@ def test_conf_head_uses_neck_features_and_cross_joint_context():
     torch.manual_seed(0)
     cfg = PedRecNetConfig()
     head = PedRecPoseConfHeadHeatmap(cfg).eval()
-    hm2d = torch.randn(1, 26, 64, 48)
-    hm3d = torch.randn(1, 26, 64, 48)
-    neck_a = torch.randn(1, cfg.model.head_channels, 64, 48)
+    s2d = (torch.randn(1, 26, 384), torch.randn(1, 26, 512))
+    s3d = (torch.randn(1, 26, 256), torch.randn(1, 26, 256), torch.randn(1, 26, 256))
+    neck_a = torch.randn(1, cfg.model.neck_channels, 32, 24)
     neck_b = neck_a + 3.0
-    hm2d_mod = hm2d.clone()
-    hm2d_mod[:, 10] += 5.0  # change only joint 10
+    s2d_mod = (s2d[0].clone(), s2d[1].clone())
+    s2d_mod[0][:, 10] += 5.0  # change only joint 10
     with torch.no_grad():
-        _, logits_a = head(hm2d, hm3d, neck_a)
-        _, logits_b = head(hm2d, hm3d, neck_b)
-        _, logits_mod = head(hm2d_mod, hm3d, neck_a)
+        _, logits_a = head(s2d, s3d, neck_a)
+        _, logits_b = head(s2d, s3d, neck_b)
+        _, logits_mod = head(s2d_mod, s3d, neck_a)
     assert not torch.allclose(logits_a, logits_b, atol=1e-3)
     # Cross-joint context: modifying joint 10 affects other joints' logits too
     assert not torch.allclose(logits_a[:, :10], logits_mod[:, :10], atol=1e-5)
 
 
-def test_soft_argmax_and_depth_stay_fp32_under_bf16_autocast():
-    from pedrec.utils.torch_utils.torch_modules import DepthRegression, SoftArgmax1d, SoftArgmax2d
+def test_simcc_compute_budget_and_cliff_head_roi():
+    from torch.utils.flop_counter import FlopCounterMode
+    torch.manual_seed(0)
+    net = PedRecNet(PedRecNetConfig()).eval()
+    net.init_weights()
+    x = torch.randn(1, 3, 256, 192)
+    bb_a = torch.tensor([[0.25, 0.0, 0.3]])
+    bb_b = torch.tensor([[-0.25, 0.1, 0.6]])
+    with torch.inference_mode(), FlopCounterMode(display=False) as fc:
+        out_a = net(x, bb_a)
+    gmacs = fc.get_total_flops() / 2e9
+    assert gmacs < 3.0, f"SimCC-3D PedRecNet should stay below 3.0 GMACs/crop, got {gmacs:.2f}"
+    # Non-zero CLIFF film weights affect 3D pose; orientation head uses bbox_info directly
+    with torch.no_grad():
+        net.head_pose_3d.encoder.bbox_film[2].weight.fill_(0.2)
+        out_a = net(x, bb_a)
+        out_b = net(x, bb_b)
+    assert not torch.allclose(out_a[1][..., :3], out_b[1][..., :3], atol=1e-4)
+    assert not torch.allclose(out_a[2], out_b[2], atol=1e-4)
+    # Head RoI changes head orientation without altering body orientation
+    feats = net.backbone(x)
+    f4_mod = feats[0] + 5.0
+    with torch.no_grad():
+        ori_a, _, _ = net.head_orientation(feats[-1], out_a[1], bb_a, feats[0], out_a[0])
+        ori_b, _, _ = net.head_orientation(feats[-1], out_a[1], bb_a, f4_mod, out_a[0])
+    assert torch.allclose(ori_a[:, 0], ori_b[:, 0], atol=1e-6)  # body unchanged
+    assert not torch.allclose(ori_a[:, 1], ori_b[:, 1], atol=1e-5)  # head changed
 
-    heatmap = torch.zeros(1, 2, 64, 48, dtype=torch.bfloat16)
-    heatmap[0, 0, 32, 24] = 8.0
-    heatmap[0, 1, 32, 24] = 8.0
-    heatmap_shifted = heatmap.clone()
-    heatmap_shifted[0, 0, 32, 25] = 4.0  # small shift (~0.0004), below bf16 ULP (~0.0039 at 0.5)
-    depth_map = torch.full((1, 2, 64, 48), 0.1234, dtype=torch.bfloat16)
-    depth_map_shifted = depth_map.clone()
-    depth_map_shifted[0, 0, 32, 24] = 0.1250
-    logits_1d = torch.zeros(1, 2, 64, dtype=torch.bfloat16)
-    logits_1d[0, 0, 32] = 8.0
 
+def test_bbox_info_flip_equivariance():
+    img_size = np.array([1920.0, 1080.0], dtype=np.float32)
+    center = np.array([320.0, 480.0], dtype=np.float32)
+    center_flipped = np.array([img_size[0] - center[0] - 1.0, center[1]], dtype=np.float32)
+    scale = np.array([150.0, 200.0], dtype=np.float32)
+    a = compute_bbox_info(center, scale, img_size)
+    b = compute_bbox_info(center_flipped, scale, img_size)
+    assert abs(a[0] + b[0]) < 1e-6 and abs(a[1] - b[1]) < 1e-6 and abs(a[2] - b[2]) < 1e-6
+
+
+def test_simcc_and_anatomical_losses():
+    from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINT as J
+    # KL loss is minimized at the target bin
+    logits = torch.full((1, 2, 128), -5.0)
+    logits[0, 0, 64] = 10.0
+    logits[0, 1, 64] = 10.0
+    mask = torch.ones(1, 2, dtype=torch.bool)
+    kl_match = simcc_1d_kl_loss(logits, torch.tensor([[64 / 127.0, 64 / 127.0]]), mask, sigma=6.0)
+    kl_off = simcc_1d_kl_loss(logits, torch.tensor([[10 / 127.0, 110 / 127.0]]), mask, sigma=6.0)
+    assert kl_match < kl_off
+    # Symmetry loss is zero for symmetric skeleton and positive for asymmetric limb
+    pose = torch.full((1, 26, 4), 0.5)
+    pose[0, J.left_shoulder.value, :3] = torch.tensor([0.6, 0.7, 0.5])
+    pose[0, J.right_shoulder.value, :3] = torch.tensor([0.4, 0.7, 0.5])
+    pose[0, J.left_elbow.value, :3] = torch.tensor([0.6, 0.6, 0.5])
+    pose[0, J.right_elbow.value, :3] = torch.tensor([0.4, 0.6, 0.5])
+    loss_3d = Pose3DSimCCLoss(kl_weight=0.0, bone_weight=0.5, sym_weight=1.0)
+    assert loss_3d._symmetry_loss(pose[:, :, :3]).item() < 1e-6
+    pose_asym = pose.clone()
+    pose_asym[0, J.left_elbow.value, 1] = 0.4  # elongate left upper arm
+    assert loss_3d._symmetry_loss(pose_asym[:, :, :3]).item() > 0.01
+    # Pose2DSimCCLoss runs cleanly
+    p2_loss = Pose2DSimCCLoss()(torch.rand(2, 26, 3), _targets()["skeleton"],
+                                simcc_logits=(torch.randn(2, 26, 384), torch.randn(2, 26, 512)))
+    assert torch.isfinite(p2_loss)
+
+
+def test_simcc_soft_argmax_stays_fp32_under_bf16_autocast():
+    from pedrec.networks.net_pedrec.pedrec_pose_heads import SoftArgmax1d as SimCCSoftArgmax1d
+    logits = torch.zeros(1, 2, 384, dtype=torch.bfloat16)
+    logits[0, 0, 192] = 8.0
+    logits_shifted = logits.clone()
+    logits_shifted[0, 0, 193] = 4.0
+    sa = SimCCSoftArgmax1d(384)
     with torch.amp.autocast("cpu", dtype=torch.bfloat16):
-        soft1, xy1 = SoftArgmax2d()(heatmap)
-        soft2, xy2 = SoftArgmax2d()(heatmap_shifted)
-        d1 = DepthRegression()(depth_map, soft1)
-        d2 = DepthRegression()(depth_map_shifted, soft1)
-        _, z1 = SoftArgmax1d()(logits_1d)
-
-    ref_soft, ref_xy = SoftArgmax2d()(heatmap_shifted.float())
-    ref_d = DepthRegression()(depth_map_shifted.float(), soft1.float())
-    assert xy1.dtype == torch.float32 and d1.dtype == torch.float32 and z1.dtype == torch.float32
-    assert torch.allclose(xy2, ref_xy, atol=1e-6)
-    assert torch.allclose(d2, ref_d, atol=1e-6)
-    assert abs(float(xy2[0, 0, 0] - xy1[0, 0, 0])) > 1e-4
-    assert abs(float(d2[0, 0, 0] - d1[0, 0, 0])) > 1e-4
+        c1 = sa(logits)
+        c2 = sa(logits_shifted)
+    ref = sa(logits_shifted.float())
+    assert c1.dtype == torch.float32 and torch.allclose(c2, ref, atol=1e-6)
+    assert abs(float(c2[0, 0] - c1[0, 0])) > 1e-5
 
 
 def test_initialization_from_predecessor_checkpoint(tmp_path, net):
@@ -197,7 +259,7 @@ def test_initialization_from_predecessor_checkpoint(tmp_path, net):
     initialize_weights_with_same_name_and_shape(target, path)
     first_backbone_param = next(net.backbone.parameters())
     assert torch.equal(first_backbone_param, next(source.model.backbone.parameters()))
-    assert torch.equal(net.head_pose_3d.depth_map.weight, source.model.head_pose_3d.depth_map.weight)
+    assert torch.equal(net.head_pose_3d.fc_z.weight, source.model.head_pose_3d.fc_z.weight)
     assert torch.equal(net.head_orientation.body_orientation.vectors.weight, orientation_before)
 
 

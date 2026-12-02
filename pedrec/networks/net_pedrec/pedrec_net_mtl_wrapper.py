@@ -1,6 +1,16 @@
 import torch
 import torch.nn as nn
 
+from pedrec.utils.augmentation_helper import bbox_info_from_labels
+
+
+def _to_float(value):
+    if torch.is_tensor(value):
+        return value.float()
+    if isinstance(value, tuple):
+        return tuple(_to_float(v) for v in value)
+    return value
+
 
 class PedRecNetMTLWrapper(nn.Module):
     """
@@ -19,9 +29,10 @@ class PedRecNetMTLWrapper(nn.Module):
         self.adapt_eval_outputs = True
 
     def forward(self, inputs, targets):
-        outputs = self.model(inputs)
+        bbox_info = bbox_info_from_labels(targets, device=inputs.device)
+        outputs = self.model(inputs, bbox_info) if bbox_info is not None else self.model(inputs)
         with torch.autocast(device_type=inputs.device.type, enabled=False):
-            outputs = tuple(o.float() if torch.is_tensor(o) else o for o in outputs)
+            outputs = tuple(_to_float(o) for o in outputs)
             loss = self.loss_head(outputs, targets)
             if not self.training and self.adapt_eval_outputs and hasattr(self.loss_head, "adapt_outputs"):
                 outputs = self.loss_head.adapt_outputs(outputs, targets)

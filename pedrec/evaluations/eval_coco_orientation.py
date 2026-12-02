@@ -24,7 +24,7 @@ from pedrec.configs.pedrec_net_config import PedRecNetConfig
 from pedrec.datasets.coco_dataset import CocoDataset
 from pedrec.models.constants.dataset_constants import DatasetType
 from pedrec.networks.net_pedrec.pedrec_net import PedRecNet
-from pedrec.utils.augmentation_helper import get_affine_transforms
+from pedrec.utils.augmentation_helper import get_affine_transforms, bbox_info_from_labels
 from pedrec.utils.bb_helper import get_center_bb_from_coord_bb, \
     bb_to_center_scale
 from pedrec.training.experiments.experiment_path_helper import get_experiment_paths
@@ -68,7 +68,8 @@ def main(argv=None):
         for annotation in val_set:
             img, labels = annotation
             model_input = img.unsqueeze(0).to(device)
-            output = net(model_input)
+            bbox_info = bbox_info_from_labels(labels, device=device)
+            output = net(model_input, bbox_info) if bbox_info is not None else net(model_input)
             orientation_pred = output[2].cpu().detach().numpy()
             orientation_pred[:, :, 0] *= math.pi
             orientation_pred[:, :, 1] *= 2 * math.pi
