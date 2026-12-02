@@ -108,11 +108,11 @@ description = "AIST++ annotations (0.9 GB) + videos (AIST Dance DB terms: --acce
 run = "python pedrec/tools/datasets/download_datasets.py aistpp"
 
 [tasks."download:datasets:3dpw"]
-description = "3DPW outdoor 3D pose benchmark (~8.8 GB, non-commercial research license: pass --accept-license)"
+description = "3DPW outdoor 3D pose benchmark (~4.9 GB, non-commercial research license: pass --accept-license)"
 run = "python pedrec/tools/datasets/download_datasets.py 3dpw"
 
 [tasks."download:datasets:mupots"]
-description = "MuPoTS-3D outdoor multi-person 3D pose benchmark (~5.6 GB, non-commercial license: pass --accept-license; needs wget)"
+description = "MuPoTS-3D outdoor multi-person 3D pose benchmark (~5.6 GB, non-commercial license: pass --accept-license)"
 run = "python pedrec/tools/datasets/download_datasets.py mupots"
 
 [tasks."download:datasets:bedlam"]
@@ -162,6 +162,10 @@ run = "python pedrec/tools/datasets/convert_bedlam.py"
 [tasks."data:coco:pseudo3d"]
 description = "Generate 2D-GT-verified 3D pseudo ground truth on COCO train2017 via NLF-L (pass --download-teacher to fetch NLF-L TorchScript)"
 run = "python pedrec/tools/datasets/generate_coco_pseudo3d.py"
+
+[tasks."data:cleanup:sim-c01"]
+description = "Shrink SIM-C01 (Conti01): prune redundant training cameras (keep 4/8, val untouched) + remove unused annotations/legacy pickles (dry-run by default; pass --apply)"
+run = "python pedrec/tools/datasets/cleanup_sim_c01.py"
 
 # ------------------------------------------------------------------------------------------------------- demo / run
 [tasks.demo]

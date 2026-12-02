@@ -24,7 +24,7 @@ from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINT as J
 from pedrec.networks.net_pedrec.pedrec_convention_adapter import get_convention_index
 from pedrec.networks.net_pedrec.pedrec_net import PedRecNet
 from pedrec.tools.datasets import check_datasets as cd
-from pedrec.tools.datasets import convert_3dpw, convert_bedlam, convert_mupots, download_datasets as dd
+from pedrec.tools.datasets import cleanup_sim_c01, convert_3dpw, convert_bedlam, convert_mupots, download_datasets as dd
 from pedrec.tools.datasets.generate_coco_pseudo3d import filter_pseudo_3d, generate as generate_coco_pseudo3d
 from pedrec.training.experiments.experiment_path_helper import get_experiment_paths
 
@@ -228,25 +228,97 @@ def test_download_license_gates_and_3dpw_fetch(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         dd.get_bedlam(str(tmp_path), accept_license=False)
 
-    # Test 3DPW download from local HTTP server
+    # Test 3DPW and MuPoTS-3D downloads from local HTTP server
     www = tmp_path / "www"
     www.mkdir()
     with zipfile.ZipFile(www / "sequenceFiles.zip", "w") as z:
         z.writestr("sequenceFiles/test/s.pkl", b"seq")
     with zipfile.ZipFile(www / "imageFiles.zip", "w") as z:
         z.writestr("imageFiles/s/image_00000.jpg", b"img")
+    with zipfile.ZipFile(www / "MultiPersonTestSet.zip", "w") as z:
+        z.writestr("MultiPersonTestSet/TS1/annot.mat", b"mat")
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(www))
     handler.log_message = lambda *a, **k: None
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-        monkeypatch.setattr(dd, "PW3D_BASE_URL", f"http://127.0.0.1:{httpd.server_address[1]}")
+        base_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+        monkeypatch.setattr(dd, "PW3D_BASE_URL", base_url)
+        monkeypatch.setattr(dd, "MUPOTS_URLS", [f"{base_url}/MultiPersonTestSet.zip"])
         dd.get_3dpw(str(tmp_path / "datasets"), accept_license=True, keep_archives=False)
+        dd.get_mupots(str(tmp_path / "datasets"), accept_license=True, keep_archives=False)
     finally:
         httpd.shutdown()
     assert (tmp_path / "datasets" / "3DPW" / "sequenceFiles" / "test" / "s.pkl").is_file()
     assert (tmp_path / "datasets" / "3DPW" / "imageFiles" / "s" / "image_00000.jpg").is_file()
+    assert (tmp_path / "datasets" / "MuPoTS-3D" / "TS1" / "annot.mat").is_file()
+
+
+def test_cleanup_sim_c01_dry_run_and_apply_protects_val(tmp_path):
+    import pandas as pd
+    c01 = tmp_path / "Conti01"
+    for run in ("Conti01_01", "Conti01_10"):
+        for cam in ("Left10", "Left15", "Right20", "Right_Driving"):
+            d = c01 / run / cam
+            d.mkdir(parents=True)
+            (d / "view_cam-frame_00001.jpg").write_bytes(b"jpgdata")
+        ann = c01 / run / "annotations"
+        ann.mkdir(parents=True)
+        (ann / "actions.csv").write_bytes(b"csvdata")
+    (c01 / "rt_conti_01_train.pkl").write_bytes(b"legacy")
+    (c01 / "C01F_train_pred_df_experiment_pedrec_v2_p2d3d_c_o_0_allframes.pkl").write_bytes(b"stale")
+    (c01 / "C01F_train_pred_df_experiment_pedrec_p2d3d_c_o_h36m_sim_mebow_0_allframes.pkl").write_bytes(b"v1")
+
+    train_df = pd.DataFrame({
+        "scene_id": [0, 0, 1, 1, 2, 2, 3, 3],
+        "scene_start": [0, 0, 2, 2, 4, 4, 6, 6],
+        "scene_end": [1, 1, 3, 3, 5, 5, 7, 7],
+        "img_dir": pd.Categorical([
+            "Conti01_01/Left10", "Conti01_01/Left10",
+            "Conti01_01/Left15", "Conti01_01/Left15",
+            "Conti01_01/Right20", "Conti01_01/Right20",
+            "Conti01_01/Right_Driving", "Conti01_01/Right_Driving",
+        ]),
+    })
+    val_df = pd.DataFrame({
+        "scene_id": [0, 0, 1, 1],
+        "scene_start": [0, 0, 2, 2],
+        "scene_end": [1, 1, 3, 3],
+        "img_dir": pd.Categorical([
+            "Conti01_10/Left10", "Conti01_10/Left10",
+            "Conti01_10/Left15", "Conti01_10/Left15",
+        ]),
+    })
+    train_df.to_pickle(c01 / "rt_conti_01_train_FIN.pkl")
+    val_df.to_pickle(c01 / "rt_conti_01_val_FIN.pkl")
+
+    # Dry-run leaves everything untouched
+    plan = cleanup_sim_c01.build_plan(str(c01))
+    assert plan.rows_before == 8 and plan.rows_after == 4
+    cleanup_sim_c01.execute_plan(plan, apply=False)
+    assert (c01 / "Conti01_01" / "Left10").is_dir() and (c01 / "rt_conti_01_train.pkl").is_file()
+
+    # Apply prunes dropped train cameras, annotations, and legacy/stale files, while keeping val untouched
+    cleanup_sim_c01.execute_plan(plan, apply=True, backup_df=True)
+    assert not (c01 / "Conti01_01" / "Left10").exists()
+    assert not (c01 / "Conti01_01" / "Right20").exists()
+    assert (c01 / "Conti01_01" / "Left15").is_dir()
+    assert (c01 / "Conti01_01" / "Right_Driving").is_dir()
+    # Val camera Left10 must survive because val_FIN references it!
+    assert (c01 / "Conti01_10" / "Left10").is_dir()
+    assert (c01 / "Conti01_10" / "Left15").is_dir()
+    assert not (c01 / "Conti01_01" / "annotations").exists()
+    assert not (c01 / "Conti01_10" / "annotations").exists()
+    assert not (c01 / "rt_conti_01_train.pkl").exists()
+    assert not (c01 / "C01F_train_pred_df_experiment_pedrec_v2_p2d3d_c_o_0_allframes.pkl").exists()
+    assert (c01 / "rt_conti_01_train_FIN.pkl.bak").is_file()
+
+    pruned = pd.read_pickle(c01 / "rt_conti_01_train_FIN.pkl")
+    assert len(pruned) == 4
+    assert list(pruned["scene_start"]) == [0, 0, 2, 2]
+    assert list(pruned["scene_end"]) == [1, 1, 3, 3]
+    assert set(pruned["img_dir"].astype(str).unique()) == {"Conti01_01/Left15", "Conti01_01/Right_Driving"}
 
 
 def test_check_datasets_reports_new_realworld_sets(tmp_path):

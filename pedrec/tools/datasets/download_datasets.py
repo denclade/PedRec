@@ -93,8 +93,8 @@ TUD multiview pedestrians (Andriluka et al., CVPR 2010), orientation evaluation 
     https://www.mpi-inf.mpg.de/departments/computer-vision-and-machine-learning/research/people-detection-pose-estimation-and-tracking/monocular-3d-pose-estimation-and-tracking-by-detection
     Extract to datasets/cvpr10_multiview_pedestrians.""",
     "3dpw": """\
-3DPW (3D Poses in the Wild; von Marcard et al., ECCV 2018; https://virtualhumans.mpi-inf.mpg.de/3dpw/),
-non-commercial scientific research license, ~8.8 GB (imageFiles.zip 4.3 GB + sequenceFiles.zip 4.5 GB):
+3DPW (3D Poses in the Wild; von Marcard et al., ECCV 2018; https://virtualhumans.mpi-inf.mpg.de/3DPW/),
+non-commercial scientific research license, ~4.9 GB (imageFiles.zip 4.6 GB + sequenceFiles.zip 0.3 GB):
     mise run download:datasets:3dpw --accept-license
     then mise run data:convert:3dpw
     Evaluate with: mise run eval:3dpw   (keep the test split strictly for evaluation, never train on it)""",
@@ -409,13 +409,13 @@ def get_aistpp(datasets: str, accept_terms: bool, views: List[str], max_sequence
     log("done, convert with: mise run data:convert:aistpp")
 
 
-PW3D_BASE_URL = "https://virtualhumans.mpi-inf.mpg.de/3dpw"
+PW3D_BASE_URL = "https://virtualhumans.mpi-inf.mpg.de/3DPW"
 
 
 def get_3dpw(datasets: str, accept_license: bool, keep_archives: bool):
     if not accept_license:
         raise SystemExit("3DPW is licensed for non-commercial scientific research only. Read the license on "
-                         "https://virtualhumans.mpi-inf.mpg.de/3dpw/ and pass --accept-license.")
+                         "https://virtualhumans.mpi-inf.mpg.de/3DPW/ and pass --accept-license.")
     root = os.path.join(datasets, "3DPW")
     for name, target_sub, marker in (
         ("sequenceFiles.zip", "sequenceFiles", "test"),
@@ -431,15 +431,15 @@ def get_3dpw(datasets: str, accept_license: bool, keep_archives: bool):
             raise SystemExit(
                 f"Automatic download of {name} failed ({e}).\n"
                 f"Download imageFiles.zip and sequenceFiles.zip after accepting the terms on "
-                f"https://virtualhumans.mpi-inf.mpg.de/3dpw/ and extract them into {root}/."
+                f"https://virtualhumans.mpi-inf.mpg.de/3DPW/ and extract them into {root}/."
             ) from e
         extract(archive, target, keep_archives)
     log("done, convert with: mise run data:convert:3dpw (and evaluate with: mise run eval:3dpw)")
 
 
-MUPOTS_EVAL_URLS = [
-    "https://vcai.mpi-inf.mpg.de/projects/SingleShotMultiPerson/mupots-3d-eval.zip",
-    "http://gvv.mpi-inf.mpg.de/projects/SingleShotMultiPerson/mupots-3d-eval.zip",
+MUPOTS_URLS = [
+    "https://vcai.mpi-inf.mpg.de/projects/SingleShotMultiPerson/MultiPersonTestSet.zip",
+    "https://gvv.mpi-inf.mpg.de/projects/SingleShotMultiPerson/MultiPersonTestSet.zip",
 ]
 
 
@@ -448,13 +448,7 @@ def get_mupots(datasets: str, accept_license: bool, keep_archives: bool):
         raise SystemExit("MuPoTS-3D is licensed for non-commercial research only. Read the license on "
                          "https://vcai.mpi-inf.mpg.de/projects/SingleShotMultiPerson/ and pass --accept-license.")
     root = os.path.abspath(os.path.join(datasets, "MuPoTS-3D"))
-    tools = os.path.join(root, "download_tools")
-    download_and_extract(MUPOTS_EVAL_URLS, tools, "get_mupots-3d.sh", keep_archives)
-    script = os.path.join(tools, "get_mupots-3d.sh")
-    if not os.path.isfile(script):
-        raise SystemExit(f"Expected {script} in mupots-3d-eval.zip; download MultiPersonTestSet.zip manually into {root}.")
-    log("run get_mupots-3d.sh (~5.6 GB)")
-    subprocess.run(["bash", script], cwd=root, check=True)
+    download_and_extract(MUPOTS_URLS, root, os.path.join("TS1", "annot.mat"), keep_archives)
     log("done, convert with: mise run data:convert:mupots (and evaluate with: mise run eval:mupots)")
 
 
