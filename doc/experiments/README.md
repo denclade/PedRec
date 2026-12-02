@@ -65,8 +65,9 @@ the log) is overwritten by its protocol once it is finished.
   fix (root adapts only along the spine) the training also logs the canonical results ("Canonical (no adapter)"). They
   include the real convention differences (SIM convention vs. dataset labels, e.g. H36M 2D PCK@0.05 ~25 canonical vs.
   ~37 adapted after the first p2d_c epoch), only a gap growing during the training indicates a drift.
-* **Joints in MPJPE**: the training validation averages all 21 joints with H36M labels incl. hand / foot ends (v1 too),
-  `eval:h36m` the standard 17 joints. `v2-2026-10-28` R2E39 adapted: 74.8 mm (21) / 66.2 mm (17).
+* **Joints in MPJPE**: the training validation and `eval:h36m` average all 21 joints with H36M labels incl. hand / foot
+  ends (v1 too: 64.54 mm in `doc/diss_eval/h36m_results.md`), `export:h36m` reports the standard 17 joints (v1: 54.95 mm).
+  `v2-2026-10-28` R2E39 adapted: 74.8 mm (21) / 66.2 mm (17); `v2-2026-11-30` R2E34 canonical: 63.27 mm (21) / 56.07 mm (17).
 * **v1 reference network**: `p2d3d_c_o_h36m_sim_mebow` (demo, SIM-C01 results of the lifter / action recognition).
 
 ## Summary (state 2026-12-01)
@@ -107,13 +108,13 @@ to 3D-focused (136/234/108/9.7).
 | COCO body phi ° (MEBOW) | 10.3 | 16.0 | 9.2 | 9.2 | 9.2 |
 | SIM body / head phi ° | 2.3 / 3.4 ² | 4.6 / 3.4 ² | 4.6 / 4.6 | 4.6 / 4.6 | 3.4 / 3.4 |
 
-### Evaluation scripts (`mise run eval:*`)
+### Evaluation scripts (`mise run eval:*`, `export:coco`)
 
-| Metric | v1 p2d_c | v1 without MEBOW | v1 reference (mebow) | v2 |
+| Metric | v1 p2d_c | v1 without MEBOW | v1 reference (mebow) | v2-11-30 (`R2E34` / `R2E60` `p2d_c`) |
 | --- | --- | --- | --- | --- |
-| COCO AP | 70.4 | 67.1 | 67.6 | not evaluated yet |
-| H36M MPJPE mm | - | 55.10 | 54.95 | 236.3 (`v2-2026-10-28`, canonical, see above); `v2-2026-11-30` pending |
-| MEBOW body phi mean ° / Acc22.5 % | - | 16.0 / 80.5 | 10.1 / 91.7 | not evaluated yet |
-| TUD body phi mean ° | - | 15.9 | 14.4 | not evaluated yet |
+| COCO AP (no flip / flip-test) | 70.4 / 71.5 | 67.1 / 68.7 | 67.6 / 68.9 | `p2d_c`: – / **71.44**; `p2d3d_c_o`: – / **69.76** ⁴ |
+| H36M MPJPE 21J / 17J mm (canonical) | - | 64.65 / 55.10 | 64.54 / 54.95 | **62.40** (`eval:h36m`) / **56.07** (`eval:pedrec --no-adapter`) |
+| MEBOW body phi mean ° / Acc22.5 % | - | 16.0 / 80.5 | 10.1 / 91.7 | **9.12** / **92.74** (std 17.73°, Acc45 97.60 %) |
+| TUD body phi mean ° / Acc22.5 % | - | 15.9 / 77.0 | 14.4 / 77.3 | **14.11** / **78.96** (std 14.20°, Acc45 99.03 %) |
 
-¹ Fit3D legs mirrored (in `v2-2026-10-23`, see [results.csv](results.csv)). ² SIM validation set was part of the training. ³ validated in the dataset's joint convention.
+¹ Fit3D legs mirrored (in `v2-2026-10-23`, see [results.csv](results.csv)). ² SIM validation set was part of the training. ³ validated in the dataset's joint convention. ⁴ `export:coco` with flip-test on `p2d3d_c_o` R2E40 (last).
