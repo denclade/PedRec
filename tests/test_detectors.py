@@ -40,9 +40,10 @@ def test_rtdetr_detector_scale_cache_and_compile_flag(monkeypatch):
     compiled_models = []
     monkeypatch.setattr(torch, "compile", lambda m, **kw: (compiled_models.append(m), m)[1])
 
+    prev_capture = torch._dynamo.config.capture_scalar_outputs
     detector = RTDetrDetector(torch.device("cpu"), "unused", model=_DummyDetr(), compile=True)
     assert len(compiled_models) == 1
-    assert torch._dynamo.config.capture_scalar_outputs is True
+    assert torch._dynamo.config.capture_scalar_outputs == prev_capture
     assert detector.model.config.anchor_image_size is None
     assert detector.model.eval_size is None
 
@@ -54,3 +55,16 @@ def test_rtdetr_detector_scale_cache_and_compile_flag(monkeypatch):
     assert bbs1 == bbs2
     assert len(detector._scale_cache) == 2
     assert pytest.approx(bbs3[0][:4]) == [640.0, 360.0, 320.0, 360.0]
+
+    # Verify compile failure falls back cleanly to eager model
+    def _failing_compile(m, **kw):
+        def _boom(**kwargs):
+            raise RuntimeError("inductor failure")
+        return _boom
+
+    monkeypatch.setattr(torch, "compile", _failing_compile)
+    fallback_det = RTDetrDetector(torch.device("cpu"), "unused", model=_DummyDetr(), compile=True)
+    with torch.inference_mode():
+        bbs_fb = fallback_det(frame, ImageSize(640, 360), conf_thresh=0.1)
+    assert bbs_fb == bbs1
+    assert fallback_det._compiled is False

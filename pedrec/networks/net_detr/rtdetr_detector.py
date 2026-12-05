@@ -46,15 +46,17 @@ class RTDetrDetector:
         model = model.to(device).eval()
         if channels_last:
             model = model.to(memory_format=torch.channels_last)
+        self._eager_model = model
         if compile:
-            # Avoid Tensor.item() graph breaks inside transformers' RT-DETRv2 torch_compilable_check
-            torch._dynamo.config.capture_scalar_outputs = True
+            # Leave capture_scalar_outputs=False: capturing boolean .item() inside transformers'
+            # torch_compilable_check triggers a SymPy BooleanAtom InductorError on PyTorch 2.14.
             model = torch.compile(model)
         self.model = model
         self.device = device
         self.long_side = long_side
         self.channels_last = channels_last
         self.autocast = half and device.type == "cuda"
+        self._compiled = compile
         self._scale_cache: dict = {}
 
     def _get_scale(self, img_size: ImageSize, device: torch.device) -> torch.Tensor:
@@ -76,7 +78,15 @@ class RTDetrDetector:
         if self.channels_last:
             pixel_values = pixel_values.contiguous(memory_format=torch.channels_last)
         with torch.autocast(device_type=self.device.type, dtype=torch.float16, enabled=self.autocast):
-            outputs = self.model(pixel_values=pixel_values)
+            try:
+                outputs = self.model(pixel_values=pixel_values)
+            except Exception as exc:
+                if not self._compiled:
+                    raise
+                logger.warning("RT-DETR torch.compile failed (%s); falling back to eager mode.", exc)
+                self.model = self._eager_model
+                self._compiled = False
+                outputs = self.model(pixel_values=pixel_values)
         scores, labels = torch.sigmoid(outputs.logits[0].float()).max(dim=1)
         keep = scores > conf_thresh
         boxes = outputs.pred_boxes[0].float()[keep]  # center x, center y, w, h normalized to [0, 1]
