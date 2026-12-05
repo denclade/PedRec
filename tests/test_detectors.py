@@ -29,9 +29,13 @@ def test_rtdetr_detector_scale_cache_and_compile_flag(monkeypatch):
             super().__init__()
             self.config = SimpleNamespace(anchor_image_size=(640, 640))
             self.eval_size = (640, 640)
+            self.model = torch.nn.Module()
+            self.model.backbone = torch.nn.Identity()
+            self.model.encoder = torch.nn.Identity()
 
         def forward(self, pixel_values):
-            b = pixel_values.shape[0]
+            x = self.model.encoder(self.model.backbone(pixel_values))
+            b = x.shape[0]
             return SimpleNamespace(
                 logits=torch.full((b, 2, 5), 2.0),
                 pred_boxes=torch.tensor([[[0.5, 0.5, 0.25, 0.5], [0.2, 0.3, 0.1, 0.2]]]),
@@ -42,7 +46,7 @@ def test_rtdetr_detector_scale_cache_and_compile_flag(monkeypatch):
 
     prev_capture = torch._dynamo.config.capture_scalar_outputs
     detector = RTDetrDetector(torch.device("cpu"), "unused", model=_DummyDetr(), compile=True)
-    assert len(compiled_models) == 1
+    assert len(compiled_models) == 2  # backbone + encoder, skipping noisy decoder wrapper
     assert torch._dynamo.config.capture_scalar_outputs == prev_capture
     assert detector.model.config.anchor_image_size is None
     assert detector.model.eval_size is None
@@ -56,13 +60,12 @@ def test_rtdetr_detector_scale_cache_and_compile_flag(monkeypatch):
     assert len(detector._scale_cache) == 2
     assert pytest.approx(bbs3[0][:4]) == [640.0, 360.0, 320.0, 360.0]
 
-    # Verify compile failure falls back cleanly to eager model
-    def _failing_compile(m, **kw):
-        def _boom(**kwargs):
+    # Verify compile failure falls back cleanly to eager backbone/encoder
+    class _BoomModule(torch.nn.Module):
+        def forward(self, *args, **kwargs):
             raise RuntimeError("inductor failure")
-        return _boom
 
-    monkeypatch.setattr(torch, "compile", _failing_compile)
+    monkeypatch.setattr(torch, "compile", lambda m, **kw: _BoomModule())
     fallback_det = RTDetrDetector(torch.device("cpu"), "unused", model=_DummyDetr(), compile=True)
     with torch.inference_mode():
         bbs_fb = fallback_det(frame, ImageSize(640, 360), conf_thresh=0.1)

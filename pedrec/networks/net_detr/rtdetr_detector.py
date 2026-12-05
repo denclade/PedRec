@@ -46,11 +46,18 @@ class RTDetrDetector:
         model = model.to(device).eval()
         if channels_last:
             model = model.to(memory_format=torch.channels_last)
-        self._eager_model = model
+        self._eager_parts = None
         if compile:
-            # Leave capture_scalar_outputs=False: capturing boolean .item() inside transformers'
-            # torch_compilable_check triggers a SymPy BooleanAtom InductorError on PyTorch 2.14.
-            model = torch.compile(model)
+            # Compile the heavy ResNet backbone + HybridEncoder (AIFI/FPN/PAN) without wrapping the decoder,
+            # whose transformers torch_compilable_check triggers noisy Dynamo Tensor.item() graph-break warnings.
+            inner = getattr(model, "model", None)
+            if inner is not None and hasattr(inner, "backbone") and hasattr(inner, "encoder"):
+                self._eager_parts = (inner, inner.backbone, inner.encoder)
+                inner.backbone = torch.compile(inner.backbone)
+                inner.encoder = torch.compile(inner.encoder)
+            else:
+                self._eager_parts = (None, model, None)
+                model = torch.compile(model)
         self.model = model
         self.device = device
         self.long_side = long_side
@@ -58,6 +65,17 @@ class RTDetrDetector:
         self.autocast = half and device.type == "cuda"
         self._compiled = compile
         self._scale_cache: dict = {}
+
+    def _fallback_to_eager(self, exc: Exception):
+        logger.warning("RT-DETR torch.compile failed (%s); falling back to eager mode.", exc)
+        if self._eager_parts is not None:
+            inner, first, second = self._eager_parts
+            if inner is not None:
+                inner.backbone = first
+                inner.encoder = second
+            else:
+                self.model = first
+        self._compiled = False
 
     def _get_scale(self, img_size: ImageSize, device: torch.device) -> torch.Tensor:
         key = (img_size.width, img_size.height, device)
@@ -83,9 +101,7 @@ class RTDetrDetector:
             except Exception as exc:
                 if not self._compiled:
                     raise
-                logger.warning("RT-DETR torch.compile failed (%s); falling back to eager mode.", exc)
-                self.model = self._eager_model
-                self._compiled = False
+                self._fallback_to_eager(exc)
                 outputs = self.model(pixel_values=pixel_values)
         scores, labels = torch.sigmoid(outputs.logits[0].float()).max(dim=1)
         keep = scores > conf_thresh
