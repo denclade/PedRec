@@ -1,3 +1,4 @@
+import logging
 import queue
 import threading
 import time
@@ -6,6 +7,8 @@ from typing import Optional, Tuple
 import numpy as np
 from qtpy.QtCore import QThread, Signal
 from qtpy.QtWidgets import QApplication
+
+logger = logging.getLogger(__name__)
 
 
 class PedRecWorker(QThread):
@@ -71,7 +74,9 @@ class PedRecWorker(QThread):
             self.active = False
         self._frame_slot.release()
         self._commands.put(("noop",))
-        self.wait(10000)
+        if not self.wait(10000):
+            logger.warning("Worker thread still busy after 10s; waiting for it to finish cleanly...")
+            self.wait()
         if hasattr(self.source, "stop"):
             self.source.stop()
 

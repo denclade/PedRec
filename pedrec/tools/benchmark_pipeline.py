@@ -82,7 +82,7 @@ def timeit(fn, device, repeats: int, warmup: int = 3):
     return statistics.median(times)
 
 
-def random_models(device: torch.device, num_actions: int, half: bool, channels_last: bool):
+def random_models(device: torch.device, num_actions: int, half: bool, channels_last: bool, compile: bool = False):
     import transformers
     torch.manual_seed(0)
     pose_net = PedRecNet(PedRecNetConfig())
@@ -92,7 +92,7 @@ def random_models(device: torch.device, num_actions: int, half: bool, channels_l
                                                hidden_sizes=[64, 128, 256, 512], out_features=["stage2", "stage3", "stage4"])
     detr = transformers.RTDetrV2ForObjectDetection(transformers.RTDetrV2Config(
         num_labels=80, backbone_config=backbone, encoder_in_channels=[128, 256, 512], decoder_layers=3))
-    detector = RTDetrDetector(device, "random", half=half, model=detr, channels_last=channels_last)
+    detector = RTDetrDetector(device, "random", half=half, model=detr, channels_last=channels_last, compile=compile)
     return detector, pose_net, EhpiStGcn(num_actions), TemporalPoseLifter(PedRecNetConfig().model.num_joints)
 
 
@@ -129,7 +129,7 @@ def main(argv=None):
 
     runtime = RuntimeConfig(half=args.half, channels_last=args.channels_last, compile=args.compile)
     cfg = PipelineConfig(data_root=args.data_dir, human_min_score=0.0, runtime=runtime)
-    models = random_models(device, num_actions, args.half, args.channels_last) if args.random_weights else (None, None, None, None)
+    models = random_models(device, num_actions, args.half, args.channels_last, args.compile) if args.random_weights else (None, None, None, None)
     pipeline = PedRecPipeline(cfg, app_cfg, device, *models)
 
     device_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"

@@ -263,7 +263,8 @@ def parse_args(argv=None):
     runtime = parser.add_argument_group("runtime / speed")
     runtime.add_argument("--half", action="store_true", help="fp16 autocast on CUDA (Tensor Cores).")
     runtime.add_argument("--channels-last", action="store_true", help="NHWC memory format for the convolutions.")
-    runtime.add_argument("--compile", action="store_true", help="torch.compile PedRecNet / ST-GCN (slow warm up).")
+    runtime.add_argument("--compile", action="store_true",
+                         help="torch.compile RT-DETR / PedRecNet / lifter / ST-GCN (warms up before playback).")
     runtime.add_argument("--fast", action="store_true", help="Shortcut for --half --channels-last on CUDA.")
     runtime.add_argument("--prefetch", type=int, default=4,
                          help="Frames decoded ahead in a background thread (0 disables, default 4).")
@@ -323,6 +324,10 @@ def main(argv=None):
 
     device = get_device(app_cfg.cuda.use_gpu)
     pipeline = PedRecPipeline(get_pipeline_config(args), app_cfg, device)
+    if args.compile:
+        logger.info("Compiling and warming up models (first run may take 20-60 s)...")
+        elapsed = pipeline.warmup(app_cfg.inference.img_size)
+        logger.info(f"Model warmup complete in {elapsed:.1f}s")
 
     if args.headless:
         run_headless(pipeline, get_input_provider(args, app_cfg.inference.img_size), app_cfg.inference.img_size, args)

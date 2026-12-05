@@ -192,3 +192,26 @@ def test_3d_smoothing_reduces_stationary_jitter_with_or_without_lifter(use_lifte
         np.testing.assert_array_equal(pose, original)  # no feedback into raw lifter inputs
     assert filtered[0] == raw[0]
     assert np.mean(np.abs(np.diff(filtered[10:]))) < 0.5 * np.mean(np.abs(np.diff(raw[10:])))
+
+
+def test_pipeline_warmup_exercises_all_stages_and_resets_state(weights):
+    cfg = PipelineConfig(human_min_score=0.0, pedrec_weights=weights["pedrec"], ehpi3d_weights=weights["action"],
+                         lifter_weights=weights["lifter"])
+    detector = FakeDetector()
+    pipeline = PedRecPipeline(cfg, _app_cfg(), torch.device("cpu"), detector=detector)
+    pose_batches = []
+    orig_pose = pipeline.pose_estimator.run
+
+    def _spy_pose(x, *extra):
+        pose_batches.append(x.shape[0])
+        return orig_pose(x, *extra)
+
+    pipeline.pose_estimator.run = _spy_pose
+
+    elapsed = pipeline.warmup(IMG_SIZE)
+    assert elapsed >= 0.0
+    assert detector.calls == 1
+    assert pose_batches == [1, 2]
+    assert pipeline.tracker.next_uid == 0
+    assert pipeline.lifter.histories == {}
+    assert pipeline.smoothers == {}

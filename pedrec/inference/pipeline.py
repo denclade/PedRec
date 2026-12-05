@@ -34,7 +34,7 @@ from pedrec.models.human import Human
 from pedrec.networks.net_detr.rtdetr_detector import RTDetrDetector
 from pedrec.networks.net_pedrec.ehpi_stgcn import EhpiStGcn
 from pedrec.networks.net_pedrec.pedrec_net_factory import load_pedrec_net
-from pedrec.networks.net_pedrec.pose_lifter import TemporalPoseLifter, lifter_features
+from pedrec.networks.net_pedrec.pose_lifter import NUM_FEATURES as LIFTER_NUM_FEATURES, TemporalPoseLifter, lifter_features
 from pedrec.tracking.byte_tracker import ByteTracker, center_bbs_to_xyxy, iou_matrix
 from pedrec.tracking.one_euro import HumanStateSmoother
 from pedrec.utils.augmentation_helper import get_normalization_size
@@ -56,7 +56,7 @@ class RuntimeConfig:
     """How the networks are executed. None of the options changes the weights."""
     half: bool = False  # fp16 autocast on CUDA (Tensor Cores, ~2x on RTX 30xx-50xx)
     channels_last: bool = False  # NHWC memory format, faster convolutions with Tensor Cores
-    compile: bool = False  # torch.compile PedRecNet / ST-GCN (slow first frames, faster afterwards)
+    compile: bool = False  # torch.compile RT-DETR / PedRecNet / lifter / ST-GCN (slow warm up, faster afterwards)
 
 
 @dataclass
@@ -229,6 +229,7 @@ class TemporalLifter:
             net.load_state_dict(load_state_dict_file(weights))
             logger.info(f"Loaded temporal 3D lifter (weights: {weights})")
         self.window = net.window
+        self.num_joints = num_joints
         self.stride = history_stride
         self.device = device
         self.run = _Runner(net, device, runtime, images=False)
@@ -282,13 +283,14 @@ class PedRecPipeline:
             # no cudnn.benchmark: the number of person crops (= batch size) changes from frame to frame and every new
             # batch size would trigger a new benchmark of all convolutions (~1 s stalls in videos)
             torch.backends.cudnn.benchmark = False
+            torch.set_float32_matmul_precision("high")
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
 
         self.detector = None
         if cfg.use_detector:
             self.detector = detector or RTDetrDetector(device, cfg.rtdetr_model, half=runtime.half,
-                                                       channels_last=runtime.channels_last)
+                                                       channels_last=runtime.channels_last, compile=runtime.compile)
         self.pose_estimator = None
         if cfg.use_pose:
             self.pose_estimator = PedRecPoseEstimator(
@@ -325,6 +327,38 @@ class PedRecPipeline:
             self.lifter.reset()
         self.smoothers.clear()
         self.image_content_buffer = ImageContentBuffer(buffer_size=self.image_content_buffer.buffer_size)
+
+    @torch.inference_mode()
+    def warmup(self, img_size: Optional[ImageSize] = None) -> float:
+        """
+        Run one dummy forward pass per enabled stage so ``torch.compile`` compiles all kernels eagerly (e.g. before
+        opening the Qt GUI) and reset all temporal state afterwards. Uses batch sizes 1 and 2 for dynamic-batch stages
+        so Dynamo does not specialize only on batch size 1.
+        """
+        size = img_size or self.img_size
+        start = time.perf_counter()
+        dummy_frame = torch.zeros((1, 3, size.height, size.width), dtype=torch.float32, device=self.device)
+        if self.detector is not None:
+            self.detector(dummy_frame, size, self.cfg.detector_conf_thresh)
+        if self.pose_estimator is not None:
+            bb = get_full_frame_bb(size)
+            self.pose_estimator(dummy_frame, [bb])
+            self.pose_estimator(dummy_frame, [bb, bb])
+        if self.lifter is not None:
+            for batch in (1, 2):
+                dummy_seq = torch.zeros((batch, self.lifter.window, self.lifter.num_joints, LIFTER_NUM_FEATURES),
+                                        dtype=torch.float32, device=self.device)
+                self.lifter.run(dummy_seq)
+        if self.action_recognizer is not None:
+            ehpi = np.zeros((self.cfg.temporal_field.height, self.cfg.temporal_field.width, 3), dtype=np.uint8)
+            self.action_recognizer([ehpi])
+            self.action_recognizer([ehpi, ehpi])
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        self.reset()
+        if self.tracker is not None:
+            self.tracker.next_uid = 0
+        return time.perf_counter() - start
 
     # ------------------------------------------------------------------------------------------------------ stages
     def detect(self, frame: Optional[torch.Tensor]):

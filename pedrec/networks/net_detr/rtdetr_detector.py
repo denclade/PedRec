@@ -26,7 +26,8 @@ def get_detector_input_size(img_size: ImageSize, long_side: int = 640, multiple:
 
 class RTDetrDetector:
     def __init__(self, device: torch.device, model_name: str, half: bool = False,
-                 model: Optional[torch.nn.Module] = None, channels_last: bool = False, long_side: int = 640):
+                 model: Optional[torch.nn.Module] = None, channels_last: bool = False, long_side: int = 640,
+                 compile: bool = False):
         """
         :param model_name: Hugging Face hub id or local directory (``from_pretrained``)
         :param model: an already constructed transformers RT-DETR model (tests / offline use)
@@ -35,7 +36,9 @@ class RTDetrDetector:
             from transformers import AutoModelForObjectDetection
             model = AutoModelForObjectDetection.from_pretrained(model_name)
             logger.info(f"Loaded RT-DETR {model_name}")
-        # positional embeddings / anchors computed for the actual feature map size (identical for 640 x 640)
+        # Keep anchor_image_size and eval_size unset so RT-DETR computes positional embeddings and lru_cache-backed
+        # anchors for the actual aspect-ratio-preserving input size (setting eval_size != None in transformers skips
+        # AIFI positional embeddings).
         model.config.anchor_image_size = None
         for module in model.modules():
             if hasattr(module, "eval_size"):
@@ -43,11 +46,25 @@ class RTDetrDetector:
         model = model.to(device).eval()
         if channels_last:
             model = model.to(memory_format=torch.channels_last)
+        if compile:
+            # Avoid Tensor.item() graph breaks inside transformers' RT-DETRv2 torch_compilable_check
+            torch._dynamo.config.capture_scalar_outputs = True
+            model = torch.compile(model)
         self.model = model
         self.device = device
         self.long_side = long_side
         self.channels_last = channels_last
         self.autocast = half and device.type == "cuda"
+        self._scale_cache: dict = {}
+
+    def _get_scale(self, img_size: ImageSize, device: torch.device) -> torch.Tensor:
+        key = (img_size.width, img_size.height, device)
+        scale = self._scale_cache.get(key)
+        if scale is None:
+            scale = torch.tensor([img_size.width, img_size.height, img_size.width, img_size.height],
+                                 dtype=torch.float32, device=device)
+            self._scale_cache[key] = scale
+        return scale
 
     def __call__(self, frame: torch.Tensor, img_size: ImageSize, conf_thresh: float) -> List[List[float]]:
         """
@@ -63,6 +80,6 @@ class RTDetrDetector:
         scores, labels = torch.sigmoid(outputs.logits[0].float()).max(dim=1)
         keep = scores > conf_thresh
         boxes = outputs.pred_boxes[0].float()[keep]  # center x, center y, w, h normalized to [0, 1]
-        scale = torch.tensor([img_size.width, img_size.height, img_size.width, img_size.height], device=boxes.device)
+        scale = self._get_scale(img_size, boxes.device)
         result = torch.cat((boxes * scale, scores[keep, None], labels[keep, None].float()), dim=1)
         return result.cpu().tolist()
