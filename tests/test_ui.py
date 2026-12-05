@@ -223,3 +223,72 @@ def test_mainwindow_ui_loads_with_native_actions_chart(qapp):
     uic.loadUi(ui_path, win)
     assert isinstance(win.actions_bar_chart_view, ActionsBarChartView)
     win.close()
+
+
+def test_image_widget_resizes_with_window_and_player_bar_stays_compact(qapp):
+    from qtpy import uic
+    from qtpy.QtCore import QObject, Signal
+    from qtpy.QtGui import QImage, QPixmap
+    from qtpy.QtWidgets import QHBoxLayout, QMainWindow
+    import pedrec.ui.qt_icon_resources  # noqa: F401
+    from pedrec.ui.models.pedrec_ui_config import PedRecUIConfig
+    from pedrec.ui.models.player_bar import PlayerBar
+    from pedrec.ui.models.zoom_view import ZoomView
+
+    class _DummyWorker(QObject):
+        position_changed = Signal(int, int)
+        playing_changed = Signal(bool)
+        seekable = True
+
+        def replay(self):
+            pass
+
+        def skip_seconds(self, _s):
+            pass
+
+        def step(self, _d):
+            pass
+
+        def toggle_play(self):
+            pass
+
+        def seek(self, _i):
+            pass
+
+    win = QMainWindow()
+    ui_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "pedrec", "ui", "mainwindow.ui")
+    uic.loadUi(ui_path, win)
+    win.grid.setRowStretch(1, 3)
+    win.grid.setRowStretch(3, 2)
+    for col in range(3):
+        win.grid.setColumnStretch(col, 1)
+    zoom = ZoomView(win)
+    win.verticalLayout_2.removeWidget(win.img_view)
+    video_row = QHBoxLayout()
+    video_row.addWidget(zoom, 1)
+    video_row.addWidget(win.img_view, 4)
+    win.verticalLayout_2.insertLayout(0, video_row, 1)
+    bar = PlayerBar(_DummyWorker(), win)
+    win.verticalLayout_2.addWidget(bar)
+
+    img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pm = QPixmap.fromImage(QImage(img.data, 1920, 1080, 1920 * 3, QImage.Format.Format_RGB888))
+    win.img_view.img_size = ImageSize(1920, 1080)
+    win.img_view.cfg = PedRecUIConfig()
+    win.img_view.set_frame(pm, [], np.zeros((0, 6), dtype=np.float32))
+    win.show()
+
+    win.resize(1280, 720)
+    qapp.processEvents()
+    small_w, small_h = win.img_view._fit_size(pm)
+    small_bar_h = bar.height()
+
+    win.resize(2200, 1240)
+    qapp.processEvents()
+    large_w, large_h = win.img_view._fit_size(pm)
+    large_bar_h = bar.height()
+
+    assert large_w > small_w * 1.5
+    assert large_h > small_h * 1.5
+    assert small_bar_h <= 48 and large_bar_h == small_bar_h
+    win.close()

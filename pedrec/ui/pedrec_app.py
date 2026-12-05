@@ -160,7 +160,7 @@ class PedRecApp(QMainWindow):
         self.video_row.setSpacing(6)
         self.video_row.addWidget(self.zoom_view, 1)
         self.video_row.addWidget(self.img_view, 4)
-        self.verticalLayout_2.insertLayout(0, self.video_row)
+        self.verticalLayout_2.insertLayout(0, self.video_row, 1)
         self.img_view.zoom_view = self.zoom_view
 
     def toggle_zoom_window(self):

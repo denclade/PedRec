@@ -3,7 +3,7 @@ from typing import Dict, List, Optional
 import numpy as np
 from qtpy import QtGui
 from qtpy.QtCore import Qt, Signal, QPointF, QRectF
-from qtpy.QtWidgets import QLabel, QWidget
+from qtpy.QtWidgets import QLabel, QSizePolicy, QWidget
 
 from pedrec.models.constants.action_mappings import ACTION
 from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_JOINT
@@ -27,6 +27,7 @@ class ImageWidget(QLabel):
             self.setText(text)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(320, 180)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._frame: Optional[QtGui.QPixmap] = None
         self.selected_human_uid: Optional[int] = None
         self.humans: List[Human] = []

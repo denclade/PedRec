@@ -1,5 +1,5 @@
 from qtpy.QtCore import Qt, Signal
-from qtpy.QtWidgets import QHBoxLayout, QLabel, QSlider, QStyle, QToolButton, QWidget, QStyleOptionSlider
+from qtpy.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QSlider, QStyle, QToolButton, QWidget, QStyleOptionSlider
 
 from pedrec.ui import theme
 
@@ -37,6 +37,7 @@ class PlayerBar(QWidget):
 
     def __init__(self, worker, parent=None):
         super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.worker = worker
         self.playing = True
         self.frame_count = 0
