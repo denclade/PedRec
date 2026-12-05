@@ -1,32 +1,71 @@
 import math
 
 import numpy as np
-from qtpy.QtCore import Qt, QPointF
+from qtpy.QtCore import Qt, QPointF, QLineF
 from qtpy.QtGui import QPen, QPainter, QColor, QPolygonF, QBrush
 
 from pedrec.models.constants.skeleton_pedrec import SKELETON_PEDREC_LIMB_COLORS, SKELETON_PEDREC, SKELETON_PEDREC_JOINT_COLORS
-from pedrec.utils.skeleton_helper import get_joint_score
+
+_LIMB_GROUPS = None
+_JOINT_OUTLINE_PEN = None
+_JOINT_BRUSHES = None
+
+
+def _get_skeleton_paint_cache():
+    global _LIMB_GROUPS, _JOINT_OUTLINE_PEN, _JOINT_BRUSHES
+    if _LIMB_GROUPS is None:
+        # Group limbs by color so each color needs only one setPen + drawLines call.
+        # FlatCap avoids Qt's slow CPU bezier cap stroker; the joint circles cover the limb endpoints.
+        by_color = {}
+        for idx, (a, b) in enumerate(SKELETON_PEDREC):
+            color = SKELETON_PEDREC_LIMB_COLORS[idx]
+            by_color.setdefault((color.r, color.g, color.b), []).append((a, b))
+        _LIMB_GROUPS = tuple(
+            (QPen(QColor(r, g, b, 230), 2.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap), tuple(pairs))
+            for (r, g, b), pairs in by_color.items()
+        )
+        _JOINT_OUTLINE_PEN = QPen(QColor(20, 22, 26, 200), 1)
+        unique_brushes = {}
+        brushes = []
+        for color in SKELETON_PEDREC_JOINT_COLORS:
+            key = (color.r, color.g, color.b)
+            brush = unique_brushes.get(key)
+            if brush is None:
+                brush = QBrush(QColor(color.r, color.g, color.b, 255))
+                unique_brushes[key] = brush
+            brushes.append(brush)
+        _JOINT_BRUSHES = tuple(brushes)
+    return _LIMB_GROUPS, _JOINT_OUTLINE_PEN, _JOINT_BRUSHES
 
 
 def draw_skeleton(painter: QPainter, skeleton_orig: np.ndarray, min_joint_score: float = 0.3,
                   scale_factor: float = 1.0):
     """Limbs in the left / right colors of the skeleton, joints as small dots with a dark outline."""
-    skeleton = skeleton_orig[:, :3].copy()
-    skeleton[:, :2] /= scale_factor
+    limb_groups, joint_outline_pen, joint_brushes = _get_skeleton_paint_cache()
+    inv_scale = 1.0 / scale_factor
+    coords = (skeleton_orig[:, :2] * inv_scale).tolist()
+    scores = skeleton_orig[:, 2].tolist()
+    min_pair_score = 2.0 * min_joint_score
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    for idx, (a, b) in enumerate(SKELETON_PEDREC):
-        joint_a, joint_b = skeleton[a], skeleton[b]
-        if (get_joint_score(joint_a) + get_joint_score(joint_b)) / 2 > min_joint_score:
-            color = SKELETON_PEDREC_LIMB_COLORS[idx]
-            painter.setPen(QPen(QColor(color.r, color.g, color.b, 230), 2.5, Qt.PenStyle.SolidLine,
-                                Qt.PenCapStyle.RoundCap))
-            painter.drawLine(QPointF(joint_a[0], joint_a[1]), QPointF(joint_b[0], joint_b[1]))
-    painter.setPen(QPen(QColor(20, 22, 26, 200), 1))
-    for idx, joint in enumerate(skeleton):
-        if get_joint_score(joint) > min_joint_score:
-            color = SKELETON_PEDREC_JOINT_COLORS[idx]
-            painter.setBrush(QBrush(QColor(color.r, color.g, color.b, 255)))
-            painter.drawEllipse(QPointF(joint[0], joint[1]), 3, 3)
+    for pen, pairs in limb_groups:
+        lines = [
+            QLineF(coords[a][0], coords[a][1], coords[b][0], coords[b][1])
+            for a, b in pairs
+            if scores[a] + scores[b] > min_pair_score
+        ]
+        if lines:
+            painter.setPen(pen)
+            painter.drawLines(lines)
+    painter.setPen(joint_outline_pen)
+    last_brush = None
+    for idx, score in enumerate(scores):
+        if score > min_joint_score:
+            brush = joint_brushes[idx]
+            if brush is not last_brush:
+                painter.setBrush(brush)
+                last_brush = brush
+            x, y = coords[idx]
+            painter.drawEllipse(QPointF(x, y), 3, 3)
 
 
 def orientation_direction(phi: float):

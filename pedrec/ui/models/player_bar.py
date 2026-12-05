@@ -96,11 +96,12 @@ class PlayerBar(QWidget):
         self.play_button.setIcon(self.style().standardIcon(icon))
 
     def on_position(self, index: int, count: int):
-        self.frame_count = count
-        if count > 0:
-            self.slider.setRange(0, count - 1)
-            if not self.slider.isSliderDown():
-                self.slider.setValue(index)
+        if count != self.frame_count:
+            self.frame_count = count
+            if count > 0:
+                self.slider.setRange(0, count - 1)
+        if count > 0 and not self.slider.isSliderDown():
+            self.slider.setValue(index)
         self._show_time(index)
 
     def _show_time(self, index: int):

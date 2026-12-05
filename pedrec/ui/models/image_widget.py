@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import numpy as np
 from qtpy import QtGui
@@ -27,51 +27,92 @@ class ImageWidget(QLabel):
             self.setText(text)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(320, 180)
+        self._frame: Optional[QtGui.QPixmap] = None
         self.selected_human_uid: Optional[int] = None
         self.humans: List[Human] = []
-        self.object_bbs: np.ndarray = None
-        self.action_list: Optional[List[ACTION]] = None  # set by PedRecApp
-        self.scale_factor = 1
+        self.object_bbs: Optional[np.ndarray] = None
+        self._action_list: Optional[List[ACTION]] = None
+        self._action_indices: Optional[Dict[ACTION, int]] = None
+        self.scale_factor = 1.0
         self.offset = QPointF(0, 0)
         self.cfg: PedRecUIConfig = None
-        self._scaled_key = None
-        self._scaled_pixmap = None
+        self._panel_color = QtGui.QColor(theme.PANEL)
         self.zoom_view = None  # magnifier (pedrec.ui.models.zoom_view), set by PedRecApp
+
+    @property
+    def action_list(self) -> Optional[List[ACTION]]:
+        return self._action_list
+
+    @action_list.setter
+    def action_list(self, value: Optional[List[ACTION]]):
+        self._action_list = value
+        self._action_indices = {action: idx for idx, action in enumerate(value)} if value is not None else None
+
+    def pixmap(self) -> QtGui.QPixmap:
+        return self._frame if self._frame is not None else super().pixmap()
+
+    def setPixmap(self, pixmap: QtGui.QPixmap):
+        # Store the frame directly instead of calling QLabel.setPixmap(), which triggers updateGeometry()
+        # layout recalculations on every single frame.
+        self._frame = pixmap
+        self.update()
+
+    def _resolve_auto_selection(self, humans: List[Human]) -> bool:
+        """
+        Selects the first human if nothing is selected yet or the selected one is gone (e.g. new track ids after a
+        jump in the video); an explicit deselection (-1) is kept. Returns True if the selection changed.
+        """
+        if len(humans) > 0 and self.selected_human_uid != -1 and \
+                all(human.uid != self.selected_human_uid for human in humans):
+            self.selected_human_uid = humans[0].uid
+            return True
+        return False
 
     def set_humans(self, humans: List[Human]):
         self.humans = humans
-        # select the first human if nothing is selected yet or the selected one is gone (e.g. new track ids after a
-        # jump in the video); a deselection by clicking next to the persons (-1) is kept. Only signalled on changes.
-        if len(humans) > 0 and self.selected_human_uid != -1 and \
-                all(human.uid != self.selected_human_uid for human in humans):
-            self.selected_human_uid = self.humans[0].uid
+        if self._resolve_auto_selection(humans):
             self.human_selected.emit(self.selected_human_uid)
 
     def set_object_bbs(self, object_bbs: np.ndarray):
-        self.object_bbs = object_bbs.copy()
+        self.object_bbs = object_bbs
 
-    def _scaled(self, pixmap: QtGui.QPixmap) -> QtGui.QPixmap:
-        key = (pixmap.cacheKey(), self.width(), self.height())
-        if self._scaled_key != key:  # scale every frame only once
-            self._scaled_key = key
-            self._scaled_pixmap = pixmap.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                                                Qt.TransformationMode.SmoothTransformation)
-        return self._scaled_pixmap
+    def set_frame(self, pixmap: QtGui.QPixmap, humans: List[Human], object_bbs: Optional[np.ndarray]) -> Optional[int]:
+        """Updates frame, detections and auto-selection in one step with a single repaint."""
+        self._frame = pixmap
+        self.humans = humans
+        self.object_bbs = object_bbs
+        self._resolve_auto_selection(humans)
+        self.update()
+        return self.selected_human_uid
+
+    def _fit_size(self, pixmap: QtGui.QPixmap):
+        pw, ph = pixmap.width(), pixmap.height()
+        ww, wh = self.width(), self.height()
+        if pw <= 0 or ph <= 0 or ww <= 0 or wh <= 0:
+            return 0.0, 0.0
+        scale = min(ww / pw, wh / ph)
+        return pw * scale, ph * scale
 
     def paintEvent(self, event):
-        pixmap = self.pixmap()
+        pixmap = self._frame
         if pixmap is None or pixmap.isNull():
             return super().paintEvent(event)
+        scaled_w, scaled_h = self._fit_size(pixmap)
+        if scaled_w <= 0 or scaled_h <= 0:
+            return
         with QtGui.QPainter(self) as painter:
-            painter.fillRect(self.rect(), QtGui.QColor(theme.PANEL))
-            scaled = self._scaled(pixmap)
+            painter.fillRect(self.rect(), self._panel_color)
             # next to the docked magnifier the video is left aligned, otherwise centered
             docked = self._zoom_docked()
-            x_offset = 0 if docked else (self.width() - scaled.width()) / 2
-            self.offset = QPointF(x_offset, (self.height() - scaled.height()) / 2)
-            self.scale_factor = self.img_size.width / scaled.width()
+            x_offset = 0.0 if docked else (self.width() - scaled_w) / 2.0
+            self.offset = QPointF(x_offset, (self.height() - scaled_h) / 2.0)
+            src_width = self.img_size.width if self.img_size is not None else pixmap.width()
+            self.scale_factor = src_width / scaled_w
             painter.translate(self.offset)
-            painter.drawPixmap(0, 0, scaled)
+            # Scale directly into the target rect instead of allocating a scaled QPixmap copy every frame.
+            painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.drawPixmap(QRectF(0.0, 0.0, scaled_w, scaled_h), pixmap,
+                               QRectF(0.0, 0.0, pixmap.width(), pixmap.height()))
             if self.cfg.show_object_bb and self.object_bbs is not None and self.object_bbs.shape[0] > 0:
                 for object_bb in self.object_bbs:
                     draw_object(painter, object_bb, self.scale_factor)
@@ -135,9 +176,10 @@ class ImageWidget(QLabel):
         if self.cfg.show_human_bb or self.cfg.show_actions:
             draw_human_labels(painter, bb, human.uid, human.score, self.scale_factor,
                               actions=human.actions if self.cfg.show_actions else None,
-                              action_probabilities=human.action_probabilities, action_list=self.action_list,
+                              action_probabilities=human.action_probabilities, action_list=self._action_list,
                               sees_camera_icon=self.cfg.show_sees_car_flag and human.orientation is not None
-                              and sees_camera(human.orientation[1]))
+                              and sees_camera(human.orientation[1]),
+                              action_indices=self._action_indices)
 
     def mousePressEvent(self, event):
         click_pos = event.position() if hasattr(event, 'position') else QPointF(event.pos())

@@ -49,6 +49,8 @@ class ZoomView(QWidget):
 
     # ---------------------------------------------------------------------------------------------------- data
     def clear(self):
+        if self.frame is None and self.region is None and self.uid is None:
+            return
         self.frame, self.region, self.uid = None, None, None
         self.update()
 

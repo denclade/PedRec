@@ -152,22 +152,64 @@ class FrameSource:
 
 
 class LiveSource:
-    """Webcam: no seeking, ``get`` returns the next captured frame."""
+    """
+    Webcam: no seeking. A background capture thread continuously drains the camera and keeps only the latest frame
+    (drop-oldest), so slow inference or UI updates never accumulate stale frames in the driver buffer.
+    """
     seekable = False
 
-    def __init__(self, camera: int, img_size: ImageSize, mirror: bool, fps: float = 30.0):
-        self.cap = cv2.VideoCapture(camera)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, img_size.width)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, img_size.height)
+    def __init__(self, camera: int, img_size: ImageSize, mirror: bool, fps: float = 30.0, capture=None):
+        if capture is None:
+            capture = cv2.VideoCapture(camera)
+            capture.set(cv2.CAP_PROP_FRAME_WIDTH, img_size.width)
+            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, img_size.height)
+        self.cap = capture
         self.img_size, self.mirror, self.fps = img_size, mirror, fps
         self.frame_count = 0
+        self._latest_frame: Optional[np.ndarray] = None
+        self._seq = 0
+        self._last_returned_seq = 0
+        self._ended = False
+        self._active = True
+        self._cond = threading.Condition()
+        self._thread = threading.Thread(target=self._run, name="pedrec-live-source", daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        try:
+            while True:
+                with self._cond:
+                    if not self._active:
+                        break
+                ok, frame = self.cap.read()
+                with self._cond:
+                    if not ok or frame is None:
+                        self._ended = True
+                        self._cond.notify_all()
+                        break
+                    self._latest_frame = frame
+                    self._seq += 1
+                    self._cond.notify_all()
+        finally:
+            self.cap.release()
 
     def get(self, index: int) -> Optional[np.ndarray]:
-        ok, frame = self.cap.read()
-        return _prepare(frame, self.img_size, self.mirror) if ok and frame is not None else None
+        with self._cond:
+            while self._active and not self._ended and self._seq == self._last_returned_seq:
+                self._cond.wait(timeout=1.0)
+            if not self._active:
+                return None
+            if self._seq == self._last_returned_seq:
+                return None
+            frame = self._latest_frame
+            self._last_returned_seq = self._seq
+        return _prepare(frame, self.img_size, self.mirror) if frame is not None else None
 
     def stop(self):
-        self.cap.release()
+        with self._cond:
+            self._active = False
+            self._cond.notify_all()
+        self._thread.join(timeout=5)
 
 
 def open_frame_source(img_size: ImageSize, video: str = None, images: str = None, image: str = None,

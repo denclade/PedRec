@@ -4,7 +4,7 @@ from typing import List
 import numpy as np
 from qtpy.QtCore import Slot, Qt
 from qtpy.QtGui import QImage, QPixmap, QKeySequence, QShortcut
-from qtpy.QtWidgets import QApplication, QMainWindow, QLabel, QAction, QStyle, QDialog, QHBoxLayout, QVBoxLayout
+from qtpy.QtWidgets import QApplication, QMainWindow, QLabel, QAction, QStyle, QHBoxLayout, QVBoxLayout
 from qtpy import uic
 
 from pedrec.configs.app_config import AppConfig
@@ -33,7 +33,10 @@ class PedRecApp(QMainWindow):
         self.cfg.load(self.cfg_path)
         self.app_cfg = app_cfg
         self.selected_human_uid: int = None
-        self.humans: List[Human] = None
+        self.humans: List[Human] = []
+        self._has_selection = False
+        self._last_fps = None
+        self._last_persons = None
         self.worker = worker
         self.frame_nr_label = QLabel("Frame -")
         self.fps_label = QLabel("- FPS")
@@ -190,23 +193,10 @@ class PedRecApp(QMainWindow):
         self.statusBar().addWidget(self.selection_label)
 
     def init_img_view(self, img_size):
-        self.dialog = QDialog()
-        self.hlayout = QHBoxLayout()
         self.img_view.img_size = img_size
         self.img_view.cfg = self.cfg
         self.img_view.action_list = self.app_cfg.inference.action_list
         self.img_view.human_selected.connect(self.set_selected_human_uid)
-
-        # show img in seperat window
-        # self.grid.removeWidget(self.groupBox_2)
-        # self.hlayout.addWidget(self.img_view)
-        # self.hlayout.setContentsMargins(0,0,0,0)
-        # self.dialog.setLayout(self.hlayout)
-        # # self.dialog.setWindowFlags(QtCore.Qt.Window | QtCore.Qt.FramelessWindowHint)
-        # self.dialog.show()
-
-    # def init_img_ephi(self):
-    #     self.img_ehpi.img_size = ImageSize(200, 100)
 
     def __update_ehpi(self, ehpi: np.ndarray):
         if ehpi is None:
@@ -230,19 +220,22 @@ class PedRecApp(QMainWindow):
         self.frame_nr_label.setText(f"Frame {frame_nr:05}")
         self.humans = humans
 
-        # img_view
+        # img_view (single atomic update: avoids QLabel layout thrashing and duplicate selection updates)
         h, w, ch = img.shape
-        bytes_per_line = ch * w
-        qt_img = QImage(img.data, w, h, bytes_per_line, QImage.Format_RGB888)
-        self.img_view.setPixmap(QPixmap.fromImage(qt_img))
-        self.img_view.set_humans(humans)
-        self.img_view.set_object_bbs(object_bbs)
+        qt_img = QImage(img.data, w, h, ch * w, QImage.Format.Format_RGB888)
+        pixmap = QPixmap.fromImage(qt_img)
+        self.selected_human_uid = self.img_view.set_frame(pixmap, humans, object_bbs)
 
-        # Skeleton 2.5d
-        self.update_selected_human()
+        # selected person detail views
+        self.update_selected_human(pixmap)
 
-        self.fps_label.setText(f"{fps} FPS")
-        self.persons_label.setText(f"{len(humans)} person{'s' if len(humans) != 1 else ''}")
+        if fps != self._last_fps:
+            self._last_fps = fps
+            self.fps_label.setText(f"{fps} FPS")
+        num_humans = len(humans)
+        if num_humans != self._last_persons:
+            self._last_persons = num_humans
+            self.persons_label.setText(f"{num_humans} person{'s' if num_humans != 1 else ''}")
         self.worker.frame_consumed()
 
     @Slot(int)
@@ -252,14 +245,17 @@ class PedRecApp(QMainWindow):
         self.img_view.update()
 
     def __clear_selected_human(self):
+        if not self._has_selection:
+            return
+        self._has_selection = False
+        self.skeleton_view.clear()
         self.__clear_ehpi()
         self.body_orientation_view.clear()
         self.selection_label.setText("no selection")
         self.actions_bar_chart_view.clear_data()
         self.zoom_view.clear()
 
-    def update_selected_human(self):
-        self.skeleton_view.clear()
+    def update_selected_human(self, frame_pixmap: QPixmap = None):
         if self.selected_human_uid == -1:
             self.__clear_selected_human()
             return
@@ -268,29 +264,37 @@ class PedRecApp(QMainWindow):
         if selected_human is None:
             self.__clear_selected_human()
             return
+        self._has_selection = True
         self.__update_ehpi(selected_human.ehpi)
         self.__update_metadata(selected_human)
-        self.__update_skeleton_3d(selected_human)
-        self.__update_orientation(selected_human)
+        if selected_human.skeleton_3d is not None:
+            self.__update_skeleton_3d(selected_human)
+        else:
+            self.skeleton_view.clear()
+        if selected_human.orientation is not None:
+            self.__update_orientation(selected_human)
+        else:
+            self.body_orientation_view.clear()
         self.actions_bar_chart_view.set_actions(selected_human.action_probabilities, selected_human.actions)
         img_size = self.app_cfg.inference.img_size
         bb = get_human_bb_from_joints(selected_human.skeleton_2d, max_x_val=img_size.width, max_y_val=img_size.height)
-        self.zoom_view.set_person(self.img_view.pixmap(), bb, selected_human.uid)
+        pixmap = frame_pixmap if frame_pixmap is not None else self.img_view.pixmap()
+        if pixmap is not None and not pixmap.isNull():
+            self.zoom_view.set_person(pixmap, bb, selected_human.uid)
 
     def __update_metadata(self, selected_human: Human):
-        size = get_human_size_from_skeleton_3d(selected_human.skeleton_3d)
+        size = get_human_size_from_skeleton_3d(selected_human.skeleton_3d) if selected_human.skeleton_3d is not None else 0
         size_text = f"{int(size)} mm" if size > 0 else "- mm"
         self.selection_label.setText(f"selected #{selected_human.uid} · score {int(selected_human.score * 100)}% · "
                                      f"size {size_text}")
 
     def __update_skeleton_3d(self, selected_human: Human):
-        skeleton = selected_human.skeleton_3d.copy()
-        self.skeleton_view.add_skeleton(skeleton)
+        self.skeleton_view.add_skeleton(selected_human.skeleton_3d)
 
     def __update_orientation(self, selected_human: Human):
-        orientation = selected_human.orientation.copy()
-        self.body_orientation_view.set_orientation(orientation[0, 0], orientation[0, 1], orientation[1, 0],
-                                                   orientation[1, 1])
+        ori = selected_human.orientation
+        self.body_orientation_view.set_orientation(float(ori[0, 0]), float(ori[0, 1]), float(ori[1, 0]),
+                                                   float(ori[1, 1]))
 
     def start_worker(self, app):
         self.worker.data_updated.connect(self.update_worker_data)

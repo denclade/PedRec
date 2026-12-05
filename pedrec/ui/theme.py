@@ -17,6 +17,8 @@ LABEL_TEXT = "#ffffff"  # text on track colored labels
 
 # distinguishable on light backgrounds and on video frames (Tableau 10)
 TRACK_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#e377c2", "#8c564b"]
+_TRACK_QCOLORS = tuple(QColor(c) for c in TRACK_COLORS)
+_TEXT_MUTED_QCOLOR = QColor(TEXT_MUTED)
 
 STYLESHEET = f"""
 QMainWindow {{ background: {BACKGROUND}; }}
@@ -56,8 +58,8 @@ def apply_theme(app: QApplication):
 
 def track_color(uid: int) -> QColor:
     if uid is None or uid < 0:
-        return QColor(TEXT_MUTED)
-    return QColor(TRACK_COLORS[uid % len(TRACK_COLORS)])
+        return QColor(_TEXT_MUTED_QCOLOR)
+    return QColor(_TRACK_QCOLORS[uid % len(_TRACK_QCOLORS)])
 
 
 def rgb_float(color: str, alpha: float = 1.0) -> Tuple[float, float, float, float]:

@@ -19,27 +19,27 @@ def add_floor(view: gl.GLViewWidget, z: float = -1.0, size: float = 3.0):
     return floor
 
 
-def get_limb_positions(skeleton: np.array, min_score: float = 0.3) -> Tuple[np.ndarray, np.ndarray]:
+_LIMB_PAIRS = np.asarray(SKELETON_PEDREC, dtype=np.intp)
+_LIMB_COLORS = np.asarray([c.rgba_float_list for c in SKELETON_PEDREC_LIMB_COLORS], dtype=np.float32)
+_JOINT_INDICES = np.arange(len(SKELETON_PEDREC_JOINTS), dtype=np.intp)
+_JOINT_COLORS = np.asarray([c.rgba_float_list for c in SKELETON_PEDREC_JOINT_COLORS], dtype=np.float32)
+
+
+def get_limb_positions(skeleton: np.ndarray, min_score: float = 0.3) -> Tuple[np.ndarray, np.ndarray]:
     """Start / end point pairs of the limbs (GLLinePlotItem mode 'lines') and their colors."""
-    limbs = []
-    colors = []
-    for limb_idx, limb in enumerate(SKELETON_PEDREC):
-        if skeleton[limb[0], 3] < min_score or skeleton[limb[1], 3] < min_score:
-            continue
-        limbs.append(skeleton[limb[0], :3])
-        limbs.append(skeleton[limb[1], :3])
-        color = SKELETON_PEDREC_LIMB_COLORS[limb_idx].rgba_float_list
-        colors.append(color)
-        colors.append(color)
-    return np.array(limbs, dtype=np.float32), np.array(colors, dtype=np.float32)
+    scores = skeleton[:, 3]
+    valid = (scores[_LIMB_PAIRS[:, 0]] >= min_score) & (scores[_LIMB_PAIRS[:, 1]] >= min_score)
+    if not np.any(valid):
+        return np.empty((0, 3), dtype=np.float32), np.empty((0, 4), dtype=np.float32)
+    pairs = _LIMB_PAIRS[valid]
+    limbs = skeleton[pairs, :3].reshape(-1, 3).astype(np.float32, copy=False)
+    colors = np.repeat(_LIMB_COLORS[valid], 2, axis=0)
+    return limbs, colors
 
 
-def get_joint_positions(skeleton: np.array, min_score: float = 0.3) -> Tuple[np.ndarray, np.ndarray]:
-    joints = []
-    colors = []
-    for joint_idx, joint in enumerate(SKELETON_PEDREC_JOINTS):
-        if skeleton[joint_idx, 3] < min_score:
-            continue
-        joints.append(skeleton[joint_idx, :3])
-        colors.append(SKELETON_PEDREC_JOINT_COLORS[joint_idx].rgba_float_list)
-    return np.array(joints), np.array(colors)
+def get_joint_positions(skeleton: np.ndarray, min_score: float = 0.3) -> Tuple[np.ndarray, np.ndarray]:
+    valid = skeleton[_JOINT_INDICES, 3] >= min_score
+    if not np.any(valid):
+        return np.empty((0, 3), dtype=np.float32), np.empty((0, 4), dtype=np.float32)
+    idx = _JOINT_INDICES[valid]
+    return skeleton[idx, :3].astype(np.float32, copy=False), _JOINT_COLORS[valid]

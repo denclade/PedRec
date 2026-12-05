@@ -22,6 +22,8 @@ class OrientationView(QWidget):
         self.cfg = None
 
     def clear(self):
+        if self.orientations is None:
+            return
         self.orientations = None
         self.update()
 

@@ -18,6 +18,8 @@ class SkeletonView2p5D(gl.GLViewWidget):
         self.setMinimumSize(320, 180)
         self.current_limbs = None
         self.current_joints = None
+        self._joints_visible = False
+        self._limbs_visible = False
         self.setBackgroundColor(QtGui.QColor(theme.PANEL))
         self.setCameraPosition(pos=QtGui.QVector3D(0, 0, -0.15), distance=3.4, elevation=14, azimuth=235)
         add_floor(self, z=-1.0)
@@ -36,8 +38,12 @@ class SkeletonView2p5D(gl.GLViewWidget):
     def clear(self):
         # the items are reused (setData) instead of being removed and recreated every frame
         if self.current_joints is not None:
-            self.current_joints.setVisible(False)
-            self.current_limbs.setVisible(False)
+            if self._joints_visible:
+                self.current_joints.setVisible(False)
+                self._joints_visible = False
+            if self._limbs_visible:
+                self.current_limbs.setVisible(False)
+                self._limbs_visible = False
 
     def add_skeleton(self, skeleton: np.ndarray):
         if self.axis is None:
@@ -56,7 +62,15 @@ class SkeletonView2p5D(gl.GLViewWidget):
             self.addItem(self.current_joints)
             self.current_limbs = gl.GLLinePlotItem(mode="lines", width=3, antialias=True, glOptions="translucent")
             self.addItem(self.current_limbs)
-        self.current_joints.setData(pos=joints.reshape(-1, 3), color=joint_colors.reshape(-1, 4))
-        self.current_limbs.setData(pos=limbs.reshape(-1, 3), color=limb_colors.reshape(-1, 4))
-        self.current_joints.setVisible(len(joints) > 0)
-        self.current_limbs.setVisible(len(limbs) > 0)
+            self._joints_visible = True
+            self._limbs_visible = True
+        self.current_joints.setData(pos=joints, color=joint_colors)
+        self.current_limbs.setData(pos=limbs, color=limb_colors)
+        joints_visible = len(joints) > 0
+        limbs_visible = len(limbs) > 0
+        if joints_visible != self._joints_visible:
+            self.current_joints.setVisible(joints_visible)
+            self._joints_visible = joints_visible
+        if limbs_visible != self._limbs_visible:
+            self.current_limbs.setVisible(limbs_visible)
+            self._limbs_visible = limbs_visible
