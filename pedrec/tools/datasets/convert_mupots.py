@@ -17,14 +17,20 @@ sys.path.append(".")
 
 import argparse
 import os
-import shutil
 
 import cv2
 import numpy as np
 from tqdm import tqdm
 
 from pedrec.configs.default_paths import get_data_root
-from pedrec.tools.datasets.pedrec_df_writer import J, PedRecDfWriter, Sequence, to_mm, to_pedrec_joints
+from pedrec.tools.datasets.pedrec_df_writer import (
+    J,
+    PedRecDfWriter,
+    Sequence,
+    link_or_copy,
+    to_mm,
+    to_pedrec_joints,
+)
 
 # Official MuPoTS-3D / MPI-INF-3DHP 17-joint order:
 # 0 head_top, 1 neck, 2 right_shoulder, 3 right_elbow, 4 right_wrist, 5 left_shoulder, 6 left_elbow, 7 left_wrist,
@@ -49,16 +55,6 @@ MUPOTS17_MAPPING = {
     J.head_lower: 16,
 }
 FPS = 30.0
-
-
-def _link_or_copy(src: str, dst: str):
-    if os.path.exists(dst):
-        return
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    try:
-        os.symlink(os.path.abspath(src), dst)
-    except OSError:
-        shutil.copy2(src, dst)
 
 
 def _find_ts_root(root: str) -> str:
@@ -121,7 +117,7 @@ def convert(root: str, output_dir: str, link_images: bool = True) -> int:
                 src_img = os.path.join(seq_dir, f"img_{int(f_idx):06d}.jpg")
                 if os.path.isfile(src_img):
                     if link_images and int(f_idx) not in linked:
-                        _link_or_copy(src_img, os.path.join(out_img_dir, f"img_{int(f_idx) + 1:05d}.jpg"))
+                        link_or_copy(src_img, os.path.join(out_img_dir, f"img_{int(f_idx) + 1:05d}.jpg"))
                         linked.add(int(f_idx))
                     image_frames.append(int(f_idx))
 

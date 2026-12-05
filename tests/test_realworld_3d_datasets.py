@@ -74,15 +74,27 @@ def test_convert_3dpw_and_eval(tmp_path):
         "cam_poses": cam_poses,
         "cam_intrinsics": K,
         "campose_valid": [np.ones(n, dtype=bool)],
-        "img_frame_ids": np.arange(n, dtype=np.int64),
+        # Real 3DPW stores 60 Hz IMU indices here while imageFiles/ is 30 Hz (image_00000..image_{n-1})
+        "img_frame_ids": np.arange(n, dtype=np.int64) * 2,
     }
     with open(seq_dir / "downtown_walk_00.pkl", "wb") as f:
         pickle.dump(pkl_data, f)
 
+    # Pre-seed a broken absolute symlink to verify convert_3dpw refreshes stale links cleanly
+    stale_link = root / "images" / "downtown_walk_00" / "img_00001.jpg"
+    stale_link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink("/nonexistent/host/image_00000.jpg", stale_link)
+
     convert_3dpw.convert(str(root), str(root), splits=["test"])
     df_path = root / "pw3d_test_pedrec.pkl"
     assert df_path.is_file() and (root / "pw3d_test_seq.pkl").is_file()
-    assert (root / "images" / "downtown_walk_00" / "img_00001.jpg").is_file()
+    for i in range(n):
+        link = root / "images" / "downtown_walk_00" / f"img_{i + 1:05d}.jpg"
+        assert link.is_file()
+        if link.is_symlink():
+            target = os.readlink(link)
+            assert not os.path.isabs(target), f"expected relative symlink, got {target}"
+            assert target.endswith(f"image_{i:05d}.jpg")
 
     trans = transforms.Compose([transforms.ToTensor()])
     val_cfg = get_h36m_val_dataset_cfg_default()
@@ -138,7 +150,10 @@ def test_convert_mupots(tmp_path):
     total = convert_mupots.convert(str(tmp_path / "MuPoTS-3D"), str(tmp_path / "MuPoTS-3D"))
     assert total == n
     assert (tmp_path / "MuPoTS-3D" / "mupots_val_pedrec.pkl").is_file()
-    assert (tmp_path / "MuPoTS-3D" / "images" / "TS1" / "img_00001.jpg").is_file()
+    link = tmp_path / "MuPoTS-3D" / "images" / "TS1" / "img_00001.jpg"
+    assert link.is_file()
+    if link.is_symlink():
+        assert not os.path.isabs(os.readlink(link))
 
 
 def test_convert_bedlam(tmp_path):

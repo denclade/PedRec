@@ -19,7 +19,6 @@ import argparse
 import glob
 import os
 import pickle
-import shutil
 from typing import List, Optional
 
 import cv2
@@ -32,6 +31,7 @@ from pedrec.tools.datasets.pedrec_df_writer import (
     PedRecDfWriter,
     Sequence,
     complete_derived_joints,
+    link_or_copy,
     project,
     to_mm,
     to_pedrec_joints,
@@ -73,14 +73,19 @@ def _load_3dpw_pkl(path: str) -> dict:
             return pickle.load(f)
 
 
-def _link_or_copy(src: str, dst: str):
-    if os.path.exists(dst):
-        return
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    try:
-        os.symlink(os.path.abspath(src), dst)
-    except OSError:
-        shutil.copy2(src, dst)
+def _resolve_frame_image(seq_img_dir: str, f_idx: int, frame_id: int) -> Optional[str]:
+    """
+    Resolve the 3DPW JPEG for annotation frame ``f_idx``.
+
+    Official 3DPW ``imageFiles/<seq>/image_00000.jpg .. image_{N-1}.jpg`` are indexed 0..N-1 at 30 Hz (matching
+    ``f_idx``), whereas ``img_frame_ids`` stores the 60 Hz IMU indices (0, 2, 4, ...). Fall back to ``frame_id``
+    only if no 0-based ``f_idx`` image exists.
+    """
+    direct = os.path.join(seq_img_dir, f"image_{f_idx:05d}.jpg")
+    if os.path.isfile(direct):
+        return direct
+    by_id = os.path.join(seq_img_dir, f"image_{frame_id:05d}.jpg")
+    return by_id if os.path.isfile(by_id) else None
 
 
 def _image_size(path: str):
@@ -110,8 +115,8 @@ def convert_split(root: str, output_dir: str, raw_split: str, out_split: str, da
         center = np.array([K[0, 2], K[1, 2]], dtype=np.float64)
         frame_ids = np.asarray(data.get("img_frame_ids", np.arange(len(cam_poses))), dtype=int)
         seq_img_dir = os.path.join(img_root, seq_name)
-        first_img = os.path.join(seq_img_dir, f"image_{int(frame_ids[0]):05d}.jpg")
-        img_w, img_h = _image_size(first_img) if os.path.isfile(first_img) else (1080, 1920)
+        first_img = _resolve_frame_image(seq_img_dir, 0, int(frame_ids[0])) if len(frame_ids) else None
+        img_w, img_h = _image_size(first_img) if first_img is not None else (1080, 1920)
 
         joint_positions = data["jointPositions"]
         campose_valid = data.get("campose_valid")
@@ -144,10 +149,10 @@ def convert_split(root: str, output_dir: str, raw_split: str, out_split: str, da
             for f_idx in range(0, n, image_step):
                 if not valid[f_idx]:
                     continue
-                src_img = os.path.join(seq_img_dir, f"image_{int(frame_ids[f_idx]):05d}.jpg")
-                if os.path.isfile(src_img):
+                src_img = _resolve_frame_image(seq_img_dir, f_idx, int(frame_ids[f_idx]))
+                if src_img is not None:
                     if link_images and f_idx not in linked_frames:
-                        _link_or_copy(src_img, os.path.join(out_img_dir, f"img_{f_idx + 1:05d}.jpg"))
+                        link_or_copy(src_img, os.path.join(out_img_dir, f"img_{f_idx + 1:05d}.jpg"))
                         linked_frames.add(f_idx)
                     image_frames.append(f_idx)
 

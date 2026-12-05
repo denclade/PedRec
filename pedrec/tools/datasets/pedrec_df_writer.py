@@ -13,6 +13,7 @@ Conventions (as in the Human3.6m generator): 2D joints in image pixels; 3D joint
 dataset does not provide are not supported and ignored by the losses).
 """
 import os
+import shutil
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Union
 
@@ -200,6 +201,22 @@ class PedRecDfWriter:
             df = self._to_df(chunks)
             df.to_pickle(path)
             print(f"Wrote {len(df)} frames to {path}")
+
+
+def link_or_copy(src: str, dst: str):
+    """Create a portable relative symlink from ``dst`` to ``src`` (refreshing stale symlinks), falling back to copy."""
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    rel_src = os.path.relpath(os.path.abspath(src), os.path.dirname(os.path.abspath(dst)))
+    if os.path.islink(dst):
+        if os.readlink(dst) == rel_src:
+            return
+        os.unlink(dst)
+    elif os.path.exists(dst):
+        return
+    try:
+        os.symlink(rel_src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
 
 
 SCALE_MARKER = ".pedrec_scale"
