@@ -67,7 +67,7 @@ run = [
 ]
 
 [tasks.clean]
-description = "Remove recreatable environment and caches (.venv, __pycache__, test/build caches, uv/Torch/HF model caches) and run fstrim to free disk space when idle (--dry-run, --local-only, --keep-venv, --no-trim)"
+description = "Remove recreatable environment and caches (.venv, __pycache__, test/build caches, uv/Torch/HF caches, overlay-safe Nix GC) and run fstrim at the end (--dry-run, --local-only, --keep-venv, --no-trim)"
 env = { PYTHONDONTWRITEBYTECODE = "1" }
 run = '"$(mise which python)" -B pedrec/tools/clean.py'
 

@@ -7,11 +7,14 @@ Cleans:
     (``.pytest_cache``, ``.mypy_cache``, ``.ruff_cache``, ``.hypothesis``, ``.tox``, ``.cache``,
     ``build``, ``dist``, ``*.egg-info``, ``.eggs``, ``htmlcov``, ``.coverage*``, ``coverage.xml``).
   - Shared caches (skipped with ``--local-only``): ``uv`` package cache (``uv cache clean``),
-    TorchInductor / Triton JIT compile caches, and only PedRec's two Hugging Face model caches
-    (RT-DETRv2 detector and HGNetV2-B3 backbone; never touches other HF repos or auth tokens).
-  - Filesystem trim (Linux, skipped with ``--no-trim``): runs ``fstrim -av`` (via passwordless
-    ``sudo -n`` when non-root) so sparse VM disks (e.g. ``dev-sandbox`` ``/persist`` and ``/home``)
-    return freed blocks to the host.
+    TorchInductor / Triton JIT compile caches, only PedRec's two Hugging Face model caches
+    (RT-DETRv2 detector and HGNetV2-B3 backbone; never touches other HF repos or auth tokens),
+    and overlay-safe Nix GC (via ``nix-store --delete``; on overlay stores such as ``dev-sandbox``
+    only dead paths exclusive to ``/nix/.rw-store/store`` and absent from ``/nix/.ro-store`` are
+    deleted so no whiteouts mask boot-image paths).
+  - Filesystem trim (Linux, always last, skipped with ``--no-trim``): runs ``fstrim -av`` (via
+    passwordless ``sudo -n`` when non-root) so sparse VM disks (e.g. ``dev-sandbox`` ``/persist``,
+    ``/home``, and ``/nix/.rw-store``) return freed blocks to the host.
 
 Never touches ``data/`` (``$PEDREC_DATA_DIR``), ``.env``, ``mise.local.toml``, or ``.git/``.
 
@@ -26,6 +29,7 @@ import argparse
 import getpass
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -69,11 +73,17 @@ RECURSIVE_CACHE_DIRS: Tuple[str, ...] = ("__pycache__", ".ipynb_checkpoints")
 STRAY_BYTECODE_SUFFIXES: Tuple[str, ...] = (".pyc", ".pyo")
 PRUNED_ROOT_DIRS: Tuple[str, ...] = (".git", ".venv", "data")
 
+NIX_STORE_DIR = Path("/nix/store")
+NIX_RO_STORE_DIR = Path("/nix/.ro-store")
+NIX_RW_STORE_DIR = Path("/nix/.rw-store/store")
+PROC_MOUNTS = Path("/proc/mounts")
+
 
 class CleanActionKind(Enum):
     REMOVE_PATH = "remove_path"
     EMPTY_MOUNTPOINT = "empty_mountpoint"
     UV_CACHE_CLEAN = "uv_cache_clean"
+    NIX_STORE_DELETE = "nix_store_delete"
 
 
 class TrimStatus(Enum):
@@ -96,6 +106,7 @@ class CleanItem:
     paths: Tuple[Path, ...]
     size_bytes: int
     recreates_with: Optional[str] = None
+    measure_paths: Optional[Tuple[Path, ...]] = None
 
 
 @dataclass(frozen=True)
@@ -309,7 +320,101 @@ def _collect_local_items(root: Path, *, include_venv: bool, env: Mapping[str, st
     return items
 
 
-def _collect_shared_cache_items(*, env: Mapping[str, str], uv_bin: Optional[str]) -> List[CleanItem]:
+def _lstat_or_none(path: Path) -> Optional[os.stat_result]:
+    try:
+        return os.lstat(path)
+    except OSError:
+        return None
+
+
+def is_nix_store_overlay(
+    *,
+    ro_store: Path = NIX_RO_STORE_DIR,
+    rw_store: Path = NIX_RW_STORE_DIR,
+    mounts_file: Path = PROC_MOUNTS,
+) -> bool:
+    """Detect overlay /nix/store (e.g. dev-sandbox guest with ro erofs boot image + rw nix.img)."""
+    if ro_store.exists() or rw_store.exists():
+        return True
+    try:
+        for line in mounts_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and parts[1] == "/nix/store" and parts[2] == "overlay":
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def find_deletable_nix_store_paths(
+    *,
+    nix_store_bin: str,
+    env: Mapping[str, str],
+    store_dir: Path = NIX_STORE_DIR,
+    ro_store: Path = NIX_RO_STORE_DIR,
+    rw_store: Path = NIX_RW_STORE_DIR,
+    mounts_file: Path = PROC_MOUNTS,
+) -> Tuple[Tuple[Path, ...], Tuple[Path, ...], bool]:
+    """Return ``(store_paths_to_delete, paths_to_measure, is_overlay)``.
+
+    On overlay stores (dev-sandbox guests), only dead paths exclusive to ``rw_store`` and absent from
+    ``ro_store`` are returned. Deleting any lowerdir path would create a whiteout in ``nix.img`` and
+    can render the guest unbootable.
+    """
+    overlay = is_nix_store_overlay(ro_store=ro_store, rw_store=rw_store, mounts_file=mounts_file)
+    if overlay and (not ro_store.is_dir() or not rw_store.is_dir()):
+        return (), (), True
+
+    try:
+        proc = subprocess.run(
+            [nix_store_bin, "--gc", "--print-dead"],
+            capture_output=True,
+            text=True,
+            env=dict(env),
+        )
+    except OSError:
+        return (), (), overlay
+    if proc.returncode != 0:
+        return (), (), overlay
+
+    store_paths: List[Path] = []
+    measure_paths: List[Path] = []
+    seen: Set[str] = set()
+
+    for raw_line in proc.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        candidate = Path(line)
+        name = candidate.name
+        if candidate.parent != store_dir or name in ("", ".", "..", ".links") or name in seen:
+            continue
+        seen.add(name)
+
+        if overlay:
+            if _lstat_or_none(ro_store / name) is not None:
+                continue
+            rw_entry = rw_store / name
+            rw_stat = _lstat_or_none(rw_entry)
+            if rw_stat is None or stat.S_ISCHR(rw_stat.st_mode):
+                continue
+            store_paths.append(candidate)
+            measure_paths.append(rw_entry)
+        else:
+            if _lstat_or_none(candidate) is None:
+                continue
+            store_paths.append(candidate)
+            measure_paths.append(candidate)
+
+    return tuple(store_paths), tuple(measure_paths), overlay
+
+
+def _collect_shared_cache_items(
+    *,
+    env: Mapping[str, str],
+    uv_bin: Optional[str],
+    nix_store_bin: Optional[str],
+) -> List[CleanItem]:
     items: List[CleanItem] = []
 
     if uv_bin:
@@ -332,6 +437,23 @@ def _collect_shared_cache_items(*, env: Mapping[str, str], uv_bin: Optional[str]
         if item is not None:
             items.append(item)
 
+    if nix_store_bin:
+        nix_delete_paths, nix_measure_paths, overlay = find_deletable_nix_store_paths(
+            nix_store_bin=nix_store_bin, env=env
+        )
+        if nix_delete_paths:
+            noun = "path" if len(nix_delete_paths) == 1 else "paths"
+            scope = "Nix rw-store dead" if overlay else "Nix store dead"
+            items.append(
+                CleanItem(
+                    label=f"{scope} ({len(nix_delete_paths)} {noun})",
+                    kind=CleanActionKind.NIX_STORE_DELETE,
+                    paths=nix_delete_paths,
+                    size_bytes=_measure_paths(nix_measure_paths),
+                    measure_paths=nix_measure_paths,
+                )
+            )
+
     return items
 
 
@@ -342,16 +464,19 @@ def build_clean_plan(
     include_shared_caches: bool = True,
     env: Optional[Mapping[str, str]] = None,
     uv_bin: Optional[str] = None,
+    nix_store_bin: Optional[str] = None,
 ) -> CleanPlan:
     effective_env = os.environ if env is None else env
-    effective_uv = shutil.which("uv", path=effective_env.get("PATH")) if uv_bin is None else uv_bin
+    path_env = effective_env.get("PATH", "")
+    effective_uv = shutil.which("uv", path=path_env) if uv_bin is None else uv_bin
+    effective_nix = shutil.which("nix-store", path=path_env) if nix_store_bin is None else nix_store_bin
 
     items = _collect_local_items(root, include_venv=include_venv, env=effective_env)
     if include_shared_caches:
-        items.extend(_collect_shared_cache_items(env=effective_env, uv_bin=effective_uv))
+        items.extend(_collect_shared_cache_items(env=effective_env, uv_bin=effective_uv, nix_store_bin=effective_nix))
 
     seen_inodes: Set[Tuple[int, int]] = set()
-    total_unique = sum(_measure_paths(item.paths, seen_inodes) for item in items)
+    total_unique = sum(_measure_paths(item.measure_paths or item.paths, seen_inodes) for item in items)
     return CleanPlan(root=root, items=tuple(items), total_unique_bytes=total_unique)
 
 
@@ -380,12 +505,15 @@ def execute_clean_plan(
     dry_run: bool = False,
     env: Optional[Mapping[str, str]] = None,
     uv_bin: Optional[str] = None,
+    nix_store_bin: Optional[str] = None,
 ) -> List[str]:
     if dry_run:
         return []
 
     effective_env = os.environ if env is None else env
-    effective_uv = shutil.which("uv", path=effective_env.get("PATH")) if uv_bin is None else uv_bin
+    path_env = effective_env.get("PATH", "")
+    effective_uv = shutil.which("uv", path=path_env) if uv_bin is None else uv_bin
+    effective_nix = shutil.which("nix-store", path=path_env) if nix_store_bin is None else nix_store_bin
     errors: List[str] = []
 
     for item in plan.items:
@@ -413,6 +541,23 @@ def execute_clean_plan(
             if proc.returncode != 0:
                 detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
                 errors.append(f"uv cache clean failed: {detail}")
+        elif item.kind is CleanActionKind.NIX_STORE_DELETE:
+            if not effective_nix:
+                errors.append("nix-store not found on PATH; could not delete dead Nix paths")
+                continue
+            try:
+                proc = subprocess.run(
+                    [effective_nix, "--delete", *(str(p) for p in item.paths)],
+                    capture_output=True,
+                    text=True,
+                    env=dict(effective_env),
+                )
+            except OSError as exc:
+                errors.append(f"nix-store --delete failed: {exc}")
+                continue
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
+                errors.append(f"nix-store --delete failed: {detail}")
 
     return errors
 
@@ -502,9 +647,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("  Nothing to delete.")
 
     verb = "would remove" if args.dry_run else "remove"
-    uv_verb = "would clean" if args.dry_run else "clean"
+    clean_verb = "would clean" if args.dry_run else "clean"
     for item in plan.items:
-        action_label = uv_verb if item.kind is CleanActionKind.UV_CACHE_CLEAN else verb
+        action_label = clean_verb if item.kind in (CleanActionKind.UV_CACHE_CLEAN, CleanActionKind.NIX_STORE_DELETE) else verb
         print(f"  {action_label:<12}  {item.label:<48}  {format_bytes(item.size_bytes):>10}")
 
     errors = execute_clean_plan(plan, dry_run=args.dry_run)

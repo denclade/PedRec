@@ -335,6 +335,198 @@ def test_clean_cli_runs_fstrim_even_when_nothing_to_delete(tmp_path, monkeypatch
     assert "/persist: 62.4 GiB trimmed on /dev/vdb" in out
 
 
+def test_is_nix_store_overlay(tmp_path):
+    ro = tmp_path / "ro"
+    rw = tmp_path / "rw"
+    mounts = tmp_path / "mounts"
+    mounts.write_text("/dev/sda1 / ext4 rw 0 0\n")
+
+    assert clean.is_nix_store_overlay(ro_store=ro, rw_store=rw, mounts_file=mounts) is False
+
+    ro.mkdir()
+    assert clean.is_nix_store_overlay(ro_store=ro, rw_store=rw, mounts_file=mounts) is True
+    ro.rmdir()
+
+    mounts.write_text("overlay /nix/store overlay rw,lowerdir=/nix/.ro-store,upperdir=/nix/.rw-store/store 0 0\n")
+    assert clean.is_nix_store_overlay(ro_store=ro, rw_store=rw, mounts_file=mounts) is True
+
+
+def test_nix_gc_overlay_deletes_only_rw_exclusive_dead_paths(tmp_path, monkeypatch):
+    store = tmp_path / "nix" / "store"
+    ro = tmp_path / "nix" / ".ro-store"
+    rw = tmp_path / "nix" / ".rw-store" / "store"
+    mounts = tmp_path / "mounts"
+    mounts.write_text("overlay /nix/store overlay rw 0 0\n")
+
+    # 1. Boot-image dead path (ro only, like closure-info) -> MUST NOT be deleted
+    _write_bytes(ro / "aaa-closure-info", 500)
+    # 2. Copied-up dead path (present in BOTH ro and rw) -> MUST NOT be deleted
+    _write_bytes(ro / "bbb-copied-up" / "file", 300)
+    _write_bytes(rw / "bbb-copied-up" / "file", 300)
+    # 3. Guest-built dead path (rw ONLY) -> MUST be deleted
+    _write_bytes(rw / "ccc-guest-build" / "bin", 1200)
+    # 4. Simulated whiteout entry in rw -> MUST NOT be deleted
+    _write_bytes(rw / "ddd-whiteout", 0)
+
+    log_file = tmp_path / "nix_calls.txt"
+    fake_nix = _make_fake_cmd(
+        tmp_path / "nix-store",
+        "import os, sys\n"
+        f"with open({str(log_file)!r}, 'a') as f:\n"
+        "    f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1:] == ['--gc', '--print-dead']:\n"
+        f"    for name in ('aaa-closure-info', 'bbb-copied-up', 'ccc-guest-build', 'ddd-whiteout', '.links'):\n"
+        f"        print(os.path.join({str(store)!r}, name))\n"
+        f"    print('/outside/store/evil')\n"
+        "elif sys.argv[1:2] == ['--delete']:\n"
+        "    sys.exit(0)\n"
+        "else:\n"
+        "    sys.exit(99)\n",
+    )
+
+    real_lstat = clean._lstat_or_none
+    whiteout_path = rw / "ddd-whiteout"
+
+    class _FakeChrStat:
+        st_mode = stat.S_IFCHR
+
+    monkeypatch.setattr(
+        clean,
+        "_lstat_or_none",
+        lambda p: _FakeChrStat() if Path(p) == whiteout_path else real_lstat(p),
+    )
+
+    delete_paths, measure_paths, overlay = clean.find_deletable_nix_store_paths(
+        nix_store_bin=str(fake_nix),
+        env={},
+        store_dir=store,
+        ro_store=ro,
+        rw_store=rw,
+        mounts_file=mounts,
+    )
+    assert overlay is True
+    assert delete_paths == (store / "ccc-guest-build",)
+    assert measure_paths == (rw / "ccc-guest-build",)
+
+    # Execute deletion via execute_clean_plan and verify exact args passed to nix-store
+    item = clean.CleanItem(
+        label="Nix rw-store dead (1 path)",
+        kind=clean.CleanActionKind.NIX_STORE_DELETE,
+        paths=delete_paths,
+        size_bytes=clean._measure_paths(measure_paths),
+        measure_paths=measure_paths,
+    )
+    plan = clean.CleanPlan(root=tmp_path, items=(item,), total_unique_bytes=1200)
+    assert clean.execute_clean_plan(plan, env={}, uv_bin="", nix_store_bin=str(fake_nix)) == []
+
+    calls = log_file.read_text().splitlines()
+    assert calls == [
+        "--gc --print-dead",
+        f"--delete {store / 'ccc-guest-build'}",
+    ]
+
+
+def test_nix_gc_overlay_fails_safe_when_layers_missing(tmp_path):
+    store = tmp_path / "nix" / "store"
+    _write_bytes(store / "aaa-dead", 100)
+    mounts = tmp_path / "mounts"
+    mounts.write_text("overlay /nix/store overlay rw 0 0\n")
+
+    fake_nix = _make_fake_cmd(
+        tmp_path / "nix-store",
+        "import sys\nsys.exit(99)\n",
+    )
+    delete_paths, measure_paths, overlay = clean.find_deletable_nix_store_paths(
+        nix_store_bin=str(fake_nix),
+        env={},
+        store_dir=store,
+        ro_store=tmp_path / "missing_ro",
+        rw_store=tmp_path / "missing_rw",
+        mounts_file=mounts,
+    )
+    assert overlay is True
+    assert delete_paths == ()
+    assert measure_paths == ()
+
+
+def test_nix_gc_non_overlay_deletes_dead_paths(tmp_path):
+    store = tmp_path / "nix" / "store"
+    _write_bytes(store / "zzz-dead" / "lib", 700)
+    mounts = tmp_path / "mounts"
+    mounts.write_text("/dev/nvme0n1p2 / ext4 rw 0 0\n")
+
+    fake_nix = _make_fake_cmd(
+        tmp_path / "nix-store",
+        f"import os, sys\nif sys.argv[1:] == ['--gc', '--print-dead']:\n    print({str(store / 'zzz-dead')!r})\n",
+    )
+    delete_paths, measure_paths, overlay = clean.find_deletable_nix_store_paths(
+        nix_store_bin=str(fake_nix),
+        env={},
+        store_dir=store,
+        ro_store=tmp_path / "no_ro",
+        rw_store=tmp_path / "no_rw",
+        mounts_file=mounts,
+    )
+    assert overlay is False
+    assert delete_paths == (store / "zzz-dead",)
+    assert measure_paths == (store / "zzz-dead",)
+
+
+def test_clean_cli_runs_nix_gc_before_fstrim(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    order = []
+
+    nix_item = clean.CleanItem(
+        label="Nix rw-store dead (1 path)",
+        kind=clean.CleanActionKind.NIX_STORE_DELETE,
+        paths=(Path("/nix/store/ccc-guest-build"),),
+        size_bytes=2048,
+    )
+    fake_plan = clean.CleanPlan(root=repo, items=(nix_item,), total_unique_bytes=2048)
+
+    monkeypatch.setattr(clean, "build_clean_plan", lambda *a, **kw: fake_plan)
+    monkeypatch.setattr(clean, "resolve_fstrim_command", lambda *a, **kw: ("/sbin/fstrim", "-av"))
+
+    def fake_execute(plan, *, dry_run=False, **kw):
+        order.append(("execute", [i.kind for i in plan.items], dry_run))
+        return []
+
+    def fake_trim(*, env=None, cmd=None):
+        order.append(("fstrim", cmd))
+        return clean.TrimResult(clean.TrimStatus.TRIMMED, lines=("/nix/.rw-store: 2.0 KiB trimmed",))
+
+    monkeypatch.setattr(clean, "execute_clean_plan", fake_execute)
+    monkeypatch.setattr(clean, "run_fstrim", fake_trim)
+
+    rc = clean.main(["--root", str(repo)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert order == [
+        ("execute", [clean.CleanActionKind.NIX_STORE_DELETE], False),
+        ("fstrim", ("/sbin/fstrim", "-av")),
+    ]
+    assert "Nix rw-store dead (1 path)" in out
+    assert "/nix/.rw-store: 2.0 KiB trimmed" in out
+
+
+def test_nix_store_delete_failure_is_reported(tmp_path):
+    failing_nix = _make_fake_cmd(
+        tmp_path / "nix-store",
+        "import sys\nsys.stderr.write('error: path still alive\\n')\nsys.exit(1)\n",
+    )
+    item = clean.CleanItem(
+        label="Nix rw-store dead (1 path)",
+        kind=clean.CleanActionKind.NIX_STORE_DELETE,
+        paths=(Path("/nix/store/ccc-guest-build"),),
+        size_bytes=100,
+    )
+    plan = clean.CleanPlan(root=tmp_path, items=(item,), total_unique_bytes=100)
+    errors = clean.execute_clean_plan(plan, env={}, uv_bin="", nix_store_bin=str(failing_nix))
+    assert len(errors) == 1
+    assert "path still alive" in errors[0]
+
+
 def test_hf_model_repos_match_project_config():
     import timm
     from pedrec.configs import default_paths
