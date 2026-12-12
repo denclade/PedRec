@@ -74,6 +74,7 @@ mise run data:check           # what is downloaded / converted / missing, next s
 mise run train:all           # train the v2 weights (see above), then:
 mise run demo --video my_video.mp4
 mise run test                # unit tests (no data / GPU needed)
+mise run clean               # free disk space when idle (.venv + build/uv/Torch/HF model caches; --dry-run, --local-only)
 ```
 
 ### GPU / CUDA

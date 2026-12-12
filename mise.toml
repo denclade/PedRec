@@ -3,6 +3,7 @@
 #   mise install          # installs the pinned Python + uv
 #   mise run setup        # creates .venv and installs the requirements (PyTorch with CUDA 13, RTX 50xx ready)
 #   mise run demo         # runs the Qt demo on the default demo video
+#   mise run clean        # removes .venv and recreatable caches to free disk space when idle
 #   mise tasks            # lists all tasks
 #
 # Every task accepts additional command line options which are appended to the underlying script, e.g.
@@ -64,6 +65,11 @@ run = [
     "python pedrec/training/train_pedrec.py --list",
     "python pedrec/training/train_ehpi3d.py --list",
 ]
+
+[tasks.clean]
+description = "Remove recreatable environment and caches (.venv, __pycache__, test/build caches, uv/Torch/HF model caches) to free disk space when idle (--dry-run, --local-only, --keep-venv)"
+env = { PYTHONDONTWRITEBYTECODE = "1" }
+run = '"$(mise which python)" -B pedrec/tools/clean.py'
 
 [tasks."download:models"]
 description = "Download the RT-DETRv2 detector and the ImageNet weights of the PedRecNet backbone (HGNetV2-B3) into the Hugging Face cache"
