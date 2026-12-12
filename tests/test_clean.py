@@ -3,8 +3,6 @@ import stat
 import sys
 from pathlib import Path
 
-from pedrec.configs import default_paths
-from pedrec.configs.pedrec_net_config import PedRecNetConfig
 from pedrec.tools import clean
 
 
@@ -193,6 +191,14 @@ def test_clean_shared_caches_and_preserves_other_hf_data(tmp_path):
     assert hf_token.exists()
     assert other_model.exists()
 
+    # Empty uv cache containing only .lock / CACHEDIR.TAG is skipped
+    _write_bytes(uv_cache / ".lock", 0)
+    _write_bytes(uv_cache / "CACHEDIR.TAG", 42)
+    plan_empty_uv = clean.build_clean_plan(
+        repo, include_venv=False, include_shared_caches=True, env=env, uv_bin=str(fake_uv)
+    )
+    assert plan_empty_uv.items == ()
+
 
 def test_clean_deduplicates_hardlinked_files_in_total(tmp_path):
     repo = tmp_path / "repo"
@@ -240,21 +246,99 @@ def test_clean_cli_roundtrip(tmp_path, capsys):
     _write_bytes(repo / ".pytest_cache" / "state", 128)
     _write_bytes(repo / "pkg" / "__pycache__" / "m.cpython-314.pyc", 256)
 
-    rc = clean.main(["--root", str(repo), "--local-only"])
+    rc = clean.main(["--root", str(repo), "--local-only", "--no-trim"])
     out = capsys.readouterr().out
     assert rc == 0
     assert "Freed ~384 B" in out
     assert not (repo / ".pytest_cache").exists()
     assert not (repo / "pkg" / "__pycache__").exists()
 
-    rc2 = clean.main(["--root", str(repo), "--local-only"])
+    rc2 = clean.main(["--root", str(repo), "--local-only", "--no-trim"])
     out2 = capsys.readouterr().out
     assert rc2 == 0
     assert "Nothing to clean." in out2
 
 
+def test_resolve_fstrim_command():
+    assert clean.resolve_fstrim_command(platform="darwin", fstrim_bin="/sbin/fstrim", is_root=True) is None
+    assert clean.resolve_fstrim_command(platform="linux", fstrim_bin="", is_root=True) is None
+    assert clean.resolve_fstrim_command(platform="linux", fstrim_bin="/sbin/fstrim", is_root=True) == (
+        "/sbin/fstrim",
+        "-av",
+    )
+    assert clean.resolve_fstrim_command(
+        platform="linux", fstrim_bin="/sbin/fstrim", sudo_bin="/usr/bin/sudo", is_root=False
+    ) == ("/usr/bin/sudo", "-n", "/sbin/fstrim", "-av")
+    assert (
+        clean.resolve_fstrim_command(platform="linux", fstrim_bin="/sbin/fstrim", sudo_bin="", is_root=False) is None
+    )
+
+
+def _make_fake_cmd(path: Path, body: str) -> Path:
+    path.write_text(f"#!{sys.executable}\n{body}")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def test_run_fstrim_success_skip_and_error(tmp_path):
+    ok_bin = _make_fake_cmd(
+        tmp_path / "fstrim_ok",
+        "import sys\nprint('/persist: 1.5 GiB trimmed on /dev/vdb')\nprint('/home: 1.2 GiB trimmed on /dev/vdc')\n",
+    )
+    res_ok = clean.run_fstrim(cmd=(str(ok_bin), "-av"))
+    assert res_ok.status is clean.TrimStatus.TRIMMED
+    assert res_ok.lines == ("/persist: 1.5 GiB trimmed on /dev/vdb", "/home: 1.2 GiB trimmed on /dev/vdc")
+
+    sudo_pw = _make_fake_cmd(
+        tmp_path / "sudo_pw",
+        "import sys\nsys.stderr.write('sudo: a password is required\\n')\nsys.exit(1)\n",
+    )
+    res_skip = clean.run_fstrim(cmd=(str(sudo_pw), "-n", "/sbin/fstrim", "-av"))
+    assert res_skip.status is clean.TrimStatus.SKIPPED
+    assert "passwordless sudo" in res_skip.message
+
+    fail_bin = _make_fake_cmd(
+        tmp_path / "fstrim_fail",
+        "import sys\nsys.stderr.write('fstrim: /persist: FITRIM ioctl failed\\n')\nsys.exit(1)\n",
+    )
+    res_fail = clean.run_fstrim(cmd=(str(fail_bin), "-av"))
+    assert res_fail.status is clean.TrimStatus.FAILED
+    assert "FITRIM ioctl failed" in res_fail.message
+
+
+def test_clean_cli_runs_fstrim_even_when_nothing_to_delete(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    called = []
+
+    monkeypatch.setattr(clean, "resolve_fstrim_command", lambda *a, **kw: ("/sbin/fstrim", "-av"))
+
+    def fake_run_fstrim(*, env=None, cmd=None):
+        called.append(cmd)
+        return clean.TrimResult(clean.TrimStatus.TRIMMED, lines=("/persist: 62.4 GiB trimmed on /dev/vdb",))
+
+    monkeypatch.setattr(clean, "run_fstrim", fake_run_fstrim)
+
+    # Dry-run shows would run and does not invoke fstrim
+    rc_dry = clean.main(["--root", str(repo), "--local-only", "--dry-run"])
+    out_dry = capsys.readouterr().out
+    assert rc_dry == 0
+    assert "would run" in out_dry
+    assert called == []
+
+    # Actual run invokes fstrim even with nothing to delete
+    rc = clean.main(["--root", str(repo), "--local-only"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert called == [("/sbin/fstrim", "-av")]
+    assert "Nothing to delete." in out
+    assert "/persist: 62.4 GiB trimmed on /dev/vdb" in out
+
+
 def test_hf_model_repos_match_project_config():
     import timm
+    from pedrec.configs import default_paths
+    from pedrec.configs.pedrec_net_config import PedRecNetConfig
 
     backbone_repo = timm.models.get_pretrained_cfg(PedRecNetConfig().model.backbone).hf_hub_id
     assert clean.HF_MODEL_REPOS == (default_paths.RTDETR_MODEL, backbone_repo)

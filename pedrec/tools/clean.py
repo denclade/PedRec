@@ -9,14 +9,18 @@ Cleans:
   - Shared caches (skipped with ``--local-only``): ``uv`` package cache (``uv cache clean``),
     TorchInductor / Triton JIT compile caches, and only PedRec's two Hugging Face model caches
     (RT-DETRv2 detector and HGNetV2-B3 backbone; never touches other HF repos or auth tokens).
+  - Filesystem trim (Linux, skipped with ``--no-trim``): runs ``fstrim -av`` (via passwordless
+    ``sudo -n`` when non-root) so sparse VM disks (e.g. ``dev-sandbox`` ``/persist`` and ``/home``)
+    return freed blocks to the host.
 
 Never touches ``data/`` (``$PEDREC_DATA_DIR``), ``.env``, ``mise.local.toml``, or ``.git/``.
 
 Usage:
-    mise run clean               # remove .venv and recreatable caches
+    mise run clean               # remove .venv and recreatable caches, then fstrim
     mise run clean --dry-run     # preview what would be removed and estimated space freed
     mise run clean --local-only  # clean workspace only, keep shared uv / Torch / HF caches
     mise run clean --keep-venv   # clean caches only, keep .venv
+    mise run clean --no-trim     # skip fstrim after cleaning
 """
 import argparse
 import getpass
@@ -70,6 +74,19 @@ class CleanActionKind(Enum):
     REMOVE_PATH = "remove_path"
     EMPTY_MOUNTPOINT = "empty_mountpoint"
     UV_CACHE_CLEAN = "uv_cache_clean"
+
+
+class TrimStatus(Enum):
+    TRIMMED = "trimmed"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class TrimResult:
+    status: TrimStatus
+    lines: Tuple[str, ...] = ()
+    message: str = ""
 
 
 @dataclass(frozen=True)
@@ -297,7 +314,7 @@ def _collect_shared_cache_items(*, env: Mapping[str, str], uv_bin: Optional[str]
 
     if uv_bin:
         uv_cache_dir = resolve_uv_cache_dir(env, uv_bin)
-        if uv_cache_dir is not None and uv_cache_dir.exists() and _dir_has_entries(uv_cache_dir, ignore_names=("CACHEDIR.TAG",)):
+        if uv_cache_dir is not None and uv_cache_dir.exists() and _dir_has_entries(uv_cache_dir, ignore_names=("CACHEDIR.TAG", ".lock")):
             items.append(CleanItem(f"uv cache ({uv_cache_dir})", CleanActionKind.UV_CACHE_CLEAN, (uv_cache_dir,), _measure_path(uv_cache_dir)))
 
     for label_prefix, path in (
@@ -400,6 +417,63 @@ def execute_clean_plan(
     return errors
 
 
+def resolve_fstrim_command(
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    is_root: Optional[bool] = None,
+    fstrim_bin: Optional[str] = None,
+    sudo_bin: Optional[str] = None,
+    platform: Optional[str] = None,
+) -> Optional[Tuple[str, ...]]:
+    effective_platform = sys.platform if platform is None else platform
+    if effective_platform != "linux":
+        return None
+    effective_env = os.environ if env is None else env
+    path_env = effective_env.get("PATH")
+    fstrim = shutil.which("fstrim", path=path_env) if fstrim_bin is None else fstrim_bin
+    if not fstrim:
+        return None
+    running_as_root = (hasattr(os, "geteuid") and os.geteuid() == 0) if is_root is None else is_root
+    if running_as_root:
+        return (fstrim, "-av")
+    sudo = shutil.which("sudo", path=path_env) if sudo_bin is None else sudo_bin
+    if not sudo:
+        return None
+    return (sudo, "-n", fstrim, "-av")
+
+
+def run_fstrim(
+    *,
+    env: Optional[Mapping[str, str]] = None,
+    cmd: Optional[Sequence[str]] = None,
+) -> TrimResult:
+    effective_env = os.environ if env is None else env
+    trim_cmd = resolve_fstrim_command(effective_env) if cmd is None else tuple(cmd)
+    if not trim_cmd:
+        return TrimResult(TrimStatus.SKIPPED, message="fstrim not available")
+    try:
+        proc = subprocess.run(list(trim_cmd), capture_output=True, text=True, env=dict(effective_env))
+    except OSError as exc:
+        return TrimResult(TrimStatus.FAILED, message=f"fstrim failed: {exc}")
+
+    if proc.returncode == 0:
+        lines = tuple(line.strip() for line in proc.stdout.splitlines() if line.strip())
+        return TrimResult(TrimStatus.TRIMMED, lines=lines)
+
+    detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
+    used_sudo_non_interactive = len(trim_cmd) >= 2 and trim_cmd[1] == "-n"
+    lower_detail = detail.lower()
+    if used_sudo_non_interactive and any(
+        hint in lower_detail
+        for hint in ("password is required", "a terminal is required", "not in the sudoers", "no tty present")
+    ):
+        return TrimResult(
+            TrimStatus.SKIPPED,
+            message="requires root / passwordless sudo (run 'sudo fstrim -av' if needed)",
+        )
+    return TrimResult(TrimStatus.FAILED, message=f"fstrim failed: {detail}")
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Remove recreatable PedRec environment (.venv) and build / runtime caches to free disk space.",
@@ -409,6 +483,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--local-only", action="store_true", help="Clean workspace files only and keep shared uv / Torch / HF caches."
     )
     parser.add_argument("--keep-venv", action="store_true", help="Keep .venv and only clean caches and bytecode.")
+    parser.add_argument("--no-trim", action="store_true", help="Skip running fstrim after cleaning.")
     parser.add_argument("--root", type=Path, default=REPO_ROOT, help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
@@ -416,11 +491,15 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     plan = build_clean_plan(args.root, include_venv=not args.keep_venv, include_shared_caches=not args.local_only)
+    trim_cmd = None if args.no_trim else resolve_fstrim_command()
 
     print(f"PedRec clean ({plan.root})" + (" [dry-run]" if args.dry_run else ""))
-    if not plan.items:
+    if not plan.items and not trim_cmd:
         print("  Nothing to clean.")
         return 0
+
+    if not plan.items:
+        print("  Nothing to delete.")
 
     verb = "would remove" if args.dry_run else "remove"
     uv_verb = "would clean" if args.dry_run else "clean"
@@ -429,11 +508,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"  {action_label:<12}  {item.label:<48}  {format_bytes(item.size_bytes):>10}")
 
     errors = execute_clean_plan(plan, dry_run=args.dry_run)
+
+    if trim_cmd:
+        if args.dry_run:
+            print(f"  {'would run':<12}  fstrim -av")
+        else:
+            trim_result = run_fstrim(cmd=trim_cmd)
+            if trim_result.status is TrimStatus.TRIMMED:
+                print(f"  {'trim':<12}  fstrim -av")
+                for line in trim_result.lines:
+                    print(f"                  {line}")
+            elif trim_result.status is TrimStatus.SKIPPED:
+                print(f"  {'skip':<12}  fstrim ({trim_result.message})")
+            else:
+                errors.append(trim_result.message)
+
     for err in errors:
         print(f"ERROR: {err}", file=sys.stderr)
 
-    summary_verb = "Would free" if args.dry_run else "Freed"
-    print(f"\n{summary_verb} ~{format_bytes(plan.total_unique_bytes)} (data/, .env, and mise.local.toml untouched).")
+    if plan.items:
+        summary_verb = "Would free" if args.dry_run else "Freed"
+        print(f"\n{summary_verb} ~{format_bytes(plan.total_unique_bytes)} (data/, .env, and mise.local.toml untouched).")
 
     hints = list(dict.fromkeys(item.recreates_with for item in plan.items if item.recreates_with))
     if hints and not args.dry_run:
